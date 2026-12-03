@@ -19,6 +19,7 @@
  */
 
 use BTiPay\Config\BTiPayConfig;
+use BTiPay\Entity\BTIPayPayment;
 use BTransilvania\Api\Model\Response\RegisterResponseModel;
 
 if (!defined('_PS_VERSION_')) {
@@ -114,6 +115,25 @@ class BtipayPaymentModuleFrontController extends ModuleFrontController
 
                 return false;
             }
+
+            if (!$this->context->customer->isLogged(true)) {
+                Tools::redirect($this->context->link->getPageLink('authentication', true, null, [
+                    'back' => $this->context->link->getModuleLink(
+                        $this->module->name,
+                        'payment',
+                        ['orderId' => $orderId, 'secureKey' => $secureKey],
+                        true
+                    ),
+                ]));
+            }
+
+            $retryError = $this->getRetryError($order, $btConfig);
+            if ($retryError !== null) {
+                $btLogger->error('Payment retry refused for order ' . (int) $order->id . ': ' . $retryError);
+                $this->displayError([$this->translate($retryError)]);
+
+                return false;
+            }
         }
 
         /* @var \BTiPay\Command\ActionCommand $orderCommand */
@@ -164,6 +184,29 @@ class BtipayPaymentModuleFrontController extends ModuleFrontController
 
             return false;
         }
+    }
+
+    /**
+     * Returns the reason why the customer cannot retry the payment of this order, or null.
+     *
+     * @return string|null
+     */
+    private function getRetryError(Order $order, BTiPayConfig $btConfig)
+    {
+        if ((int) $order->id_customer !== (int) $this->context->customer->id) {
+            return 'Order does not belong to the authenticated user.';
+        }
+
+        if ($order->module !== $this->module->name || !$btConfig->isAwaitingPaymentState($order->getCurrentState())) {
+            return 'This order is not awaiting a BT iPay payment.';
+        }
+
+        $payments = $this->get('btipay.payment_repository')->findByOrderId($order->id);
+        if ($payments && in_array($payments[0]->status, BTIPayPayment::PAID_STATUSES, true)) {
+            return 'This order is already paid.';
+        }
+
+        return null;
     }
 
     /**

@@ -55,9 +55,10 @@ class BtipayReturnModuleFrontController extends ModuleFrontController
             /** @var Order $order */
             $order = $paymentsRepository->getOrderByIPayId($ipayId);
 
-            if ($order) {
-                $this->validateOrderOwnership($order, $secureKey);
+            if (!$order) {
+                throw new Exception($this->translate('Order not found.'));
             }
+            $this->validateOrderOwnership($order, $secureKey);
 
             /** @var GetOrderStatusResponseModel $response */
             $response = $this->executePaymentDetailsCommand($ipayId, $token, $saveCard);

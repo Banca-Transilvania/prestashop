@@ -26,6 +26,8 @@ if (!defined('_PS_VERSION_')) {
 
 class BTIPayPayment extends \ObjectModel
 {
+    public const PAID_STATUSES = ['APPROVED', 'DEPOSITED', 'REVERSED', 'PARTIALLY_REFUNDED', 'REFUNDED'];
+
     public $id;
     public $order_id;
     public $ipay_id;

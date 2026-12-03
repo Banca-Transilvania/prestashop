@@ -21,6 +21,7 @@
 namespace BTiPay\Service;
 
 use BTiPay\Config\BTiPayConfig;
+use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
 use Psr\Log\LoggerInterface;
@@ -33,13 +34,16 @@ class OrderService
 {
     private LoggerInterface $logger;
     private PaymentRepository $paymentRepository;
+    private BTiPayConfig $config;
 
     public function __construct(
         PaymentRepository $paymentRepository,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        BTiPayConfig $config
     ) {
         $this->paymentRepository = $paymentRepository;
         $this->logger = $logger;
+        $this->config = $config;
     }
 
     public function updateOrderStatus($order)
@@ -63,6 +67,16 @@ class OrderService
         $newOrderStatus = $this->mapStatusToOrderState($paymentStatus);
 
         if ($newOrderStatus != $orderStatus) {
+            if (!in_array($paymentStatus, BTIPayPayment::PAID_STATUSES, true)
+                && !$this->config->isAwaitingPaymentState($orderStatus)) {
+                $this->logger->warning('Order state kept: the payment is not accepted and the order no longer awaits payment.', [
+                    'order_id' => $order->id,
+                    'payment_status' => $paymentStatus,
+                ]);
+
+                return;
+            }
+
             if ($newOrderStatus == $this->mapStatusToOrderState(IPayStatuses::STATUS_DEPOSITED)) {
                 $loyCaptured = $this->paymentRepository->getLoyTransaction()->capture_amount ?? 0;
                 $paymentCaptured = $this->paymentRepository->getPayTransaction()->capture_amount ?? 0;

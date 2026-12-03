@@ -142,6 +142,15 @@ class BTiPayConfig
         return (int) $this->configuration->get(self::NEW_ORDER_STATUS);
     }
 
+    public function isAwaitingPaymentState($stateId): bool
+    {
+        return in_array((int) $stateId, [
+            $this->getNewOrderStatus(),
+            (int) $this->configuration->get(self::BTIPAY_STATUS_AWAITING),
+            (int) $this->configuration->get('PS_OS_ERROR'),
+        ], true);
+    }
+
     public function getApproveOrderStatus()
     {
         return (int) $this->configuration->get(self::APPROVED_ORDER_STATUS);

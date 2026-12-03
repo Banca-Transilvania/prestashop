@@ -230,3 +230,4 @@ services:
     arguments:
       - '@btipay.payment_repository'
       - '@btipay.logger'
+      - '@btipay.config'
