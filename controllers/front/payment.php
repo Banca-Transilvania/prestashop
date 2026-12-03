@@ -202,8 +202,30 @@ class BtipayPaymentModuleFrontController extends ModuleFrontController
         }
 
         $payments = $this->get('btipay.payment_repository')->findByOrderId($order->id);
-        if ($payments && in_array($payments[0]->status, BTIPayPayment::PAID_STATUSES, true)) {
+        if (!$payments) {
+            return null;
+        }
+
+        if (in_array($payments[0]->status, BTIPayPayment::PAID_STATUSES, true)) {
             return 'This order is already paid.';
+        }
+
+        if ($payments[0]->ipay_id) {
+            try {
+                $details = $this->get('btipay.payment_details.service')->get($payments[0]->ipay_id);
+                if ($details->isError()) {
+                    throw new Exception('gateway error ' . $details->getErrorCode());
+                }
+                $gatewayStatus = $details->getStatus();
+            } catch (Throwable $e) {
+                $this->get('btipay.logger')->error('Payment status check failed: ' . $e->getMessage());
+
+                return 'The payment status could not be verified. Please try again later.';
+            }
+
+            if (in_array($gatewayStatus, BTIPayPayment::PAID_STATUSES, true)) {
+                return 'This order is already paid.';
+            }
         }
 
         return null;
