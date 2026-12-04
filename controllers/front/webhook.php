@@ -62,7 +62,7 @@ class BtipayWebhookModuleFrontController extends ModuleFrontControllerCore
                 'Exception message' => $exception->getMessage(),
                 'Exception code' => $exception->getCode(),
             ]);
-            $this->ajaxRender($this->createJsonResponse(['error' => $exception->getMessage()], 400));
+            $this->ajaxRender($this->createJsonResponse(['error' => 'Invalid webhook request'], 400));
         }
 
         exit;

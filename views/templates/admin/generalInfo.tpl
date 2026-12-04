@@ -74,7 +74,7 @@
 					<dt>{l s='Release Date' mod='btipay' d='Modules.Btipay.Generalinfo'}</dt>
 					<dd>{l s='December 2026' mod='btipay' d='Modules.Btipay.Generalinfo'}</dd>
 					<dt>{l s='Version' mod='btipay' d='Modules.Btipay.Generalinfo'}</dt>
-					<dd>{l s='1.1.4' mod='btipay' d='Modules.Btipay.Generalinfo'}</dd>
+					<dd>{l s='1.1.5' mod='btipay' d='Modules.Btipay.Generalinfo'}</dd>
 					<dt>{l s='Supported PHP Versions' mod='btipay' d='Modules.Btipay.Generalinfo'}</dt>
 					<dd>{l s='7.4 - 8.5' mod='btipay' d='Modules.Btipay.Generalinfo'}</dd>
 					<dt>{l s='Compatible with PrestaShop' mod='btipay' d='Modules.Btipay.Generalinfo'}</dt>

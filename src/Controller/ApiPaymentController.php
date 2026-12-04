@@ -60,6 +60,13 @@ class ApiPaymentController extends AbstractAdminController
 
     public function handleRequest(Request $request, $action, $orderId)
     {
+        if (!$this->canManagePayment($action)) {
+            return new JsonResponse(
+                ['error' => true, 'message' => 'You do not have permission to edit this.'],
+                Response::HTTP_FORBIDDEN
+            );
+        }
+
         $amount = $request->request->get('amount') ?? null;
 
         if (!is_numeric($orderId)) {
@@ -80,6 +87,22 @@ class ApiPaymentController extends AbstractAdminController
             default:
                 return new JsonResponse(['error' => 'Unknown action'], Response::HTTP_BAD_REQUEST);
         }
+    }
+
+    /**
+     * Requires the "update" right on orders; a refund also requires "delete", like the core refund.
+     */
+    private function canManagePayment($action): bool
+    {
+        $employee = \Context::getContext()->employee;
+        if (!\Validate::isLoadedObject($employee)) {
+            return false;
+        }
+
+        $profileId = (int) $employee->id_profile;
+
+        return \Access::isGranted('ROLE_MOD_TAB_ADMINORDERS_UPDATE', $profileId)
+            && ($action !== 'refund' || \Access::isGranted('ROLE_MOD_TAB_ADMINORDERS_DELETE', $profileId));
     }
 
     private function handleCapture($data, $type, $amount)

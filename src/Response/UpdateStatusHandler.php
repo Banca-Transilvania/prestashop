@@ -129,6 +129,10 @@ class UpdateStatusHandler implements HandlerInterface
      */
     private function setOrderState($order, $stateId, $message)
     {
+        if (!$this->config->isAwaitingPaymentState($order->getCurrentState())) {
+            return;
+        }
+
         $history = new \OrderHistory();
         $history->id_order = $order->id;
         $history->changeIdOrderState($stateId, $order, true);
