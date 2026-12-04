@@ -218,6 +218,6 @@ class BTiPayConfig
 
     public function getCallbackKey()
     {
-        return Encrypt::decryptConfigValue($this->configuration->get(self::CALLBACK_KEY));
+        return Encrypt::decryptConfigValue((string) $this->configuration->get(self::CALLBACK_KEY));
     }
 }
