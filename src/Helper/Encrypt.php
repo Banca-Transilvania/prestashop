@@ -40,9 +40,8 @@ class Encrypt
     private static function encrypt($data)
     {
         self::getKey();
-        $encryptionKey = base64_decode(self::$key);
         $iv = openssl_random_pseudo_bytes(openssl_cipher_iv_length(self::ALG));
-        $encrypted = openssl_encrypt($data, self::ALG, $encryptionKey, 0, $iv, $tag);
+        $encrypted = openssl_encrypt($data, self::ALG, (string) self::$key, 0, $iv, $tag);
         if ($encrypted === false) {
             throw new \Exception(openssl_error_string());
         }
@@ -53,9 +52,11 @@ class Encrypt
     private static function decrypt($data)
     {
         self::getKey();
-        $encryptionKey = base64_decode(self::$key);
         list($encryptedData, $iv, $tag) = explode('::', base64_decode($data), 3);
-        $decrypted = openssl_decrypt($encryptedData, self::ALG, $encryptionKey, 0, $iv, $tag);
+        $decrypted = openssl_decrypt($encryptedData, self::ALG, (string) self::$key, 0, $iv, $tag);
+        if ($decrypted === false) {
+            $decrypted = openssl_decrypt($encryptedData, self::ALG, base64_decode((string) self::$key), 0, $iv, $tag);
+        }
         if ($decrypted === false) {
             throw new \Exception(openssl_error_string());
         }
