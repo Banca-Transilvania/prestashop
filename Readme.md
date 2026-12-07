@@ -50,6 +50,7 @@ For transparency into our release cycle and in striving to maintain backward com
 **Note:** This document is prepared with care and continuously updated. However, it may contain typographical errors or inaccuracies.
 
 ### CHANGELOG
+- [v.1.1.5] - Stricter validation for payment retry and order status updates. Updated storage of credentials and saved cards, admin payment actions and webhook handling.
 - [v.1.1.4] - Compatibility with PrestaShop 9.2.1 and 8.2.9, PHP 8.5. Fix the checkout card-on-file script (JavaScript error on every page, and toggles lost after the one-page checkout reloads the payment step).
 - [v.1.1.2] - Fix PHP 8.x compatibility. Add combined status for split (card + loyalty) payments.
 - [v.1.1.1] - Finalize 2-phase APPROVED/DECLINED webhook callbacks

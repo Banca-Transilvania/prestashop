@@ -121,6 +121,14 @@ class WebhookService
 
     private function approve(BTIPayPayment $paymentData)
     {
+        if (in_array($paymentData->status, [
+            IPayStatuses::STATUS_DEPOSITED,
+            IPayStatuses::STATUS_REVERSED,
+            IPayStatuses::STATUS_PARTIALLY_REFUNDED,
+            IPayStatuses::STATUS_REFUNDED,
+        ], true)) {
+            return;
+        }
         $paymentData->status = IPayStatuses::STATUS_APPROVED;
         $this->paymentRepository->save($paymentData);
 

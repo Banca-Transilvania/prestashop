@@ -76,6 +76,9 @@ class BTPayJwt
         }
         $sig = self::urlsafeB64Decode($cryptob64);
         if ($verify) {
+            if (!is_string($key) || $key === '') {
+                throw new \DomainException('Empty key');
+            }
             if (empty($header->alg)) {
                 throw new \DomainException('Empty algorithm');
             }
