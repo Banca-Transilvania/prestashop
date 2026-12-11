@@ -402,6 +402,8 @@ class CaptureService
 
     private function getPartialCaptureOrderStatus()
     {
-        return $this->btConfig->getPartialCaptureStatus() ?? (int) \Configuration::get('PS_OS_PAYMENT');
+        return $this->btConfig->getPartialCaptureStatus()
+            ?: (int) \Configuration::get(BTiPayConfig::BTIPAY_STATUS_PARTIAL_CAPTURE)
+            ?: (int) \Configuration::get('PS_OS_PAYMENT');
     }
 }
