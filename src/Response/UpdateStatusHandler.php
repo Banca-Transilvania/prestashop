@@ -23,6 +23,7 @@ namespace BTiPay\Response;
 use BTiPay\Config\BTiPayConfig;
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Exception\CommandException;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Helper\SubjectReader;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
@@ -66,7 +67,9 @@ class UpdateStatusHandler implements HandlerInterface
             throw new CommandException('Payment or Order not found.');
         }
 
-        $this->updateOrderStatus($response, $order, $payment);
+        OrderLock::run((int) $order->id, function (\Order $order) use ($response, $payment) {
+            $this->updateOrderStatus($response, $order, $payment);
+        });
     }
 
     /**

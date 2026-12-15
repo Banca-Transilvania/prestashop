@@ -50,7 +50,7 @@ For transparency into our release cycle and in striving to maintain backward com
 **Note:** This document is prepared with care and continuously updated. However, it may contain typographical errors or inaccuracies.
 
 ### CHANGELOG
-- [v.1.1.6] - Fix the rounding of the refund and capture amount sent to the bank: some amounts (e.g. 79.99) were sent one ban short. Fix the order status after a partial capture when no partial capture status is saved in the settings.
+- [v.1.1.6] - Fix the rounding of the refund and capture amount sent to the bank: some amounts (e.g. 79.99) were sent one ban short. Fix the order status after a partial capture when no partial capture status is saved in the settings. Fix the duplicate order status and status email when the bank notification and the customer's return arrive at the same time.
 - [v.1.1.5] - Stricter validation for payment retry and order status updates. Updated storage of credentials and saved cards, admin payment actions and webhook handling.
 - [v.1.1.4] - Compatibility with PrestaShop 9.2.1 and 8.2.9, PHP 8.5. Fix the checkout card-on-file script (JavaScript error on every page, and toggles lost after the one-page checkout reloads the payment step).
 - [v.1.1.2] - Fix PHP 8.x compatibility. Add combined status for split (card + loyalty) payments.

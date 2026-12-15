@@ -22,6 +22,7 @@ namespace BTiPay\Service;
 
 use BTiPay\Config\BTiPayConfig;
 use BTiPay\Entity\BTIPayPayment;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
 use Psr\Log\LoggerInterface;
@@ -48,10 +49,15 @@ class OrderService
 
     public function updateOrderStatus($order)
     {
-        if (is_scalar($order)) {
-            $order = new \Order($order);
-        }
+        $orderId = $order instanceof \Order ? (int) $order->id : (int) $order;
 
+        OrderLock::run($orderId, function (\Order $order) {
+            $this->applyOrderStatus($order);
+        });
+    }
+
+    private function applyOrderStatus(\Order $order)
+    {
         if (!\Validate::isLoadedObject($order)) {
             throw new \Exception('Order not found.');
         }
