@@ -67,7 +67,8 @@ class UpdateStatusHandler implements HandlerInterface
             throw new CommandException('Payment or Order not found.');
         }
 
-        OrderLock::run((int) $order->id, function (\Order $order) use ($response, $payment) {
+        OrderLock::run((int) $order->id, function (\Order $order) use ($response, $iPayId) {
+            $payment = $this->paymentRepository->findByIPayId($iPayId);
             $this->updateOrderStatus($response, $order, $payment);
         });
     }

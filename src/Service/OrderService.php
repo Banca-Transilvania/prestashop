@@ -73,6 +73,12 @@ class OrderService
         $newOrderStatus = $this->mapStatusToOrderState($paymentStatus);
 
         if ($newOrderStatus != $orderStatus) {
+            // The return page may have already set the merchant's own approved state.
+            if ($paymentStatus === IPayStatuses::STATUS_APPROVED
+                && !$this->config->isAwaitingPaymentState($orderStatus)) {
+                return;
+            }
+
             if (!in_array($paymentStatus, BTIPayPayment::PAID_STATUSES, true)
                 && !$this->config->isAwaitingPaymentState($orderStatus)) {
                 $this->logger->warning('Order state kept: the payment is not accepted and the order no longer awaits payment.', [
