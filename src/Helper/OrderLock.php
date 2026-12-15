@@ -20,17 +20,19 @@
 
 namespace BTiPay\Helper;
 
+use BTiPay\Exception\CouldNotHandleLocking;
+
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
 /**
  * Runs an order state change under a MySQL named lock, so the webhook and the customer return
- * cannot change the same order at once. If the lock times out, the callback still runs.
+ * cannot change the same order at once.
  */
 class OrderLock
 {
-    private const TIMEOUT_SECONDS = 10;
+    private const TIMEOUT_SECONDS = 5;
 
     /**
      * @param callable $callback receives the order as it is now in the database
@@ -41,14 +43,21 @@ class OrderLock
     {
         $db = \Db::getInstance();
         $name = "'" . pSQL(self::lockName($orderId)) . "'";
-        $locked = (int) $db->getValue('SELECT GET_LOCK(' . $name . ', ' . self::TIMEOUT_SECONDS . ')', false) === 1;
+        $sql = 'SELECT GET_LOCK(' . $name . ', ' . self::TIMEOUT_SECONDS . ')';
+        $result = $db->getValue($sql, false);
+        if ($result === 0 || $result === '0') {
+            $result = $db->getValue($sql, false);
+        }
+
+        if ((int) $result !== 1) {
+            \PrestaShopLogger::addLog('BT iPay could not lock order ' . $orderId, 3);
+            throw new CouldNotHandleLocking('Order update pending. Check the bank status before repeating the operation.');
+        }
 
         try {
             return $callback(self::loadOrder($orderId));
         } finally {
-            if ($locked) {
-                $db->getValue('SELECT RELEASE_LOCK(' . $name . ')', false);
-            }
+            $db->getValue('SELECT RELEASE_LOCK(' . $name . ')', false);
         }
     }
 
@@ -59,10 +68,15 @@ class OrderLock
     {
         \Cache::clean('objectmodel_Order_' . $orderId . '_*');
         $order = new \Order($orderId);
-        $order->current_state = (int) \Db::getInstance()->getValue(
+        $state = \Db::getInstance()->getValue(
             'SELECT `current_state` FROM `' . _DB_PREFIX_ . 'orders` WHERE `id_order` = ' . $orderId,
             false
         );
+
+        if (!\Validate::isLoadedObject($order) || $state === false || $state === null) {
+            throw new \Exception('Order not found.');
+        }
+        $order->current_state = (int) $state;
 
         return $order;
     }

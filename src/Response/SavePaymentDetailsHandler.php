@@ -22,6 +22,7 @@ namespace BTiPay\Response;
 
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Exception\CommandException;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Helper\SubjectReader;
 use BTiPay\Repository\PaymentRepository;
 use BTiPay\Service\PaymentDetailsService;
@@ -36,13 +37,16 @@ class SavePaymentDetailsHandler implements HandlerInterface
 {
     private PaymentRepository $paymentRepository;
     private PaymentDetailsService $paymentDetailsService;
+    private HandlerInterface $orderHandlers;
 
     public function __construct(
         PaymentRepository $paymentRepository,
-        PaymentDetailsService $paymentDetailsService
+        PaymentDetailsService $paymentDetailsService,
+        HandlerInterface $orderHandlers
     ) {
         $this->paymentRepository = $paymentRepository;
         $this->paymentDetailsService = $paymentDetailsService;
+        $this->orderHandlers = $orderHandlers;
     }
 
     /**
@@ -60,35 +64,45 @@ class SavePaymentDetailsHandler implements HandlerInterface
         $iPayId = SubjectReader::readIPayId($handlingSubject);
         $payment = $this->paymentRepository->findByIPayId($iPayId);
 
-        if (!$payment) {
-            $payment = new BTIPayPayment();
-            $payment->payment_tries = 0;
+        if (!$payment || !$payment->order_id) {
+            throw new CommandException('Payment or Order not found.');
         }
 
-        $this->paymentRepository->updatePaymentFromResponse($payment, $response, $iPayId, $iPayId);
+        $loyId = $response->getLoyId();
+        $loyDetails = $loyId ? $this->paymentDetailsService->get($loyId) : null;
 
-        $loyId = $response->getLoyId() ?? null;
-
-        if ($loyId) {
-            /** @var GetOrderStatusResponseModel $loyDetails */
-            $loyDetails = $this->paymentDetailsService->get($loyId);
-
-            $loyTransaction = $this->paymentRepository->findByIPayId($loyId);
-
-            if (!$loyTransaction) {
-                $loyTransaction = clone $payment;
-                $loyTransaction->id = null;
+        OrderLock::run((int) $payment->order_id, function (\Order $order) use (
+            $handlingSubject, $response, $iPayId, $loyId, $loyDetails
+        ) {
+            $payment = $this->paymentRepository->findByIPayId($iPayId);
+            if (!$payment || (int) $payment->order_id !== (int) $order->id) {
+                throw new CommandException('Payment or Order not found.');
             }
 
-            $this->paymentRepository->updatePaymentFromResponse($loyTransaction, $loyDetails, $loyId, $iPayId);
-        }
+            if (!$payment->canTransitionTo($response->getStatus(), $response->getTotalDepositedAmount())) {
+                return;
+            }
 
-        if (!$this->paymentRepository->save($payment)) {
-            throw new CommandException('Payment Transaction can not be saved in database');
-        }
+            if ($loyId) {
+                $loyTransaction = $this->paymentRepository->prepareLoyaltyPayment($payment, $loyId, $loyDetails);
+                if (!$loyTransaction) {
+                    return;
+                }
+            }
 
-        if ($loyId && !$this->paymentRepository->save($loyTransaction)) {
-            throw new CommandException('Loyalty Transaction can not be saved in database');
-        }
+            $this->paymentRepository->updatePaymentFromResponse($payment, $response, $iPayId, $iPayId);
+            if (!$this->paymentRepository->save($payment)) {
+                throw new CommandException('Payment Transaction can not be saved in database');
+            }
+            if ($loyId && !$this->paymentRepository->save($loyTransaction)) {
+                throw new CommandException('Loyalty Transaction can not be saved in database');
+            }
+
+            $handlingSubject['order'] = $order;
+            $handlingSubject['payment'] = $payment;
+            $loyAmount = $loyDetails ? $loyDetails->getTotalAvailableForRefund() : $response->getLoyAmount();
+            $handlingSubject['amountPaid'] = $response->getTotalAvailableForRefund() + $loyAmount;
+            $this->orderHandlers->handle($handlingSubject, $response);
+        });
     }
 }

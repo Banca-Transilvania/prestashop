@@ -159,7 +159,16 @@ class BTiPayConfig
 
     public function getPartialCaptureStatus()
     {
-        return (int) $this->configuration->get(self::PARTIAL_CAPTURE_ORDER_STATUS);
+        return (int) $this->configuration->get(self::PARTIAL_CAPTURE_ORDER_STATUS)
+            ?: (int) $this->configuration->get(self::BTIPAY_STATUS_PARTIAL_CAPTURE)
+            ?: (int) $this->configuration->get('PS_OS_PAYMENT');
+    }
+
+    public function getCaptureOrderStatus(float $captured, float $orderTotal): int
+    {
+        return round($captured * 100) < round($orderTotal * 100)
+            ? $this->getPartialCaptureStatus()
+            : (int) $this->configuration->get('PS_OS_PAYMENT');
     }
 
     public function isAllCountriesEnabled()

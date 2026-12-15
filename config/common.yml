@@ -83,23 +83,20 @@ services:
       - [ 'BTiPay\Request\IPayIdRequestBuilder' ]
 
   btipay.payment_details.handler:
-    class: BTiPay\Response\HandlerChain
-    public: true
-    arguments:
-      - '@btipay.pst_map_factory'
-      - [
-        '@btipay.save_transaction_payment_details.handler',
-        '@btipay.update_order_payment.handler',
-        '@btipay.save_card.handler',
-        '@btipay.update_order_status.handler']
-
-
-  btipay.save_transaction_payment_details.handler:
     class: BTiPay\Response\SavePaymentDetailsHandler
-    public: true
     arguments:
       - '@btipay.payment_repository'
       - '@btipay.payment_details.service'
+      - '@btipay.payment_details.order_handlers'
+
+  btipay.payment_details.order_handlers:
+    class: BTiPay\Response\HandlerChain
+    arguments:
+      - '@btipay.pst_map_factory'
+      - [
+        '@btipay.update_order_payment.handler',
+        '@btipay.save_card.handler',
+        '@btipay.update_order_status.handler']
 
   btipay.update_order_status.handler:
     class: BTiPay\Response\UpdateStatusHandler
@@ -115,9 +112,6 @@ services:
 
   btipay.update_order_payment.handler:
     class: BTiPay\Response\UpdateOrderPaymentHandler
-    public: true
-    arguments:
-      - '@btipay.payment_details.service'
 
   btipay.refund.service:
     class: BTiPay\Service\RefundService

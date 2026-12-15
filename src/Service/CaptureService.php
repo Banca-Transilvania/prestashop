@@ -145,8 +145,6 @@ class CaptureService
 
                 if ($loyCaptureResponse->isSuccess()) {
                     $maxCapture -= $loyToCapture;
-                    $this->setActionAmount($this->loy, $loyToCapture);
-                    $this->loy->status = $this->getSuccessBTStatus();
                     $data['loy']['amount'] = $loyToCapture;
                     $data['loy']['status'] = BTIPayRefund::SUCCESS;
                     if ($loyTotalApproved - $loyToCapture > 0.001) {
@@ -156,8 +154,7 @@ class CaptureService
                     }
                 }
 
-                $this->setPaymentData($this->loy, $data['loy']);
-                $this->loy->save();
+                $this->recordAction($order->id, $data['loy']);
             }
         }
 
@@ -184,8 +181,6 @@ class CaptureService
 
             if ($paymentCaptureResponse->isSuccess()) {
                 $maxCapture -= $amountApproved;
-                $this->setActionAmount($this->pay, $amountApproved);
-                $this->pay->status = $this->getSuccessBTStatus();
                 $data['pay']['amount'] = $amountApproved;
                 $data['pay']['status'] = BTIPayRefund::SUCCESS;
                 if ($maxCapture > 0.001) {
@@ -195,22 +190,36 @@ class CaptureService
                 }
             }
 
-            $this->setPaymentData($this->pay, $data['pay']);
-            $this->pay->save();
+            $this->recordAction($order->id, $data['pay']);
         }
+    }
 
-        $payStatus = $this->pay->status ?? null;
-        $loyStatus = $this->loy->status ?? null;
-        $paymentStatus = IPayStatuses::getCombinedStatus($payStatus, $loyStatus);
+    private function recordAction(int $orderId, array $result): void
+    {
+        OrderLock::run($orderId, function (\Order $order) use ($result) {
+            $this->setPayments($this->paymentRepository->findByOrderId($order->id));
+            $transaction = $result['ipay_id'] === ($this->pay->ipay_id ?? null) ? $this->pay : $this->loy;
+            if (!$transaction || $transaction->ipay_id !== $result['ipay_id']) {
+                throw new \Exception('Payment no longer belongs to the order.');
+            }
 
-        if ($paymentStatus && $paymentStatus == $this->getSuccessBTStatus()) {
-            $loyCaptured = $this->getActionAmount($this->loy) ?? 0;
-            $paymentCaptured = $this->getActionAmount($this->pay) ?? 0;
-            $totalAmountCaptured = $loyCaptured + $paymentCaptured;
-            OrderLock::run((int) $order->id, function (\Order $order) use ($totalAmountCaptured, $paymentStatus) {
-                $this->createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $paymentStatus);
-            });
-        }
+            $status = $this->getSuccessBTStatus();
+            if ($result['status'] === BTIPayRefund::SUCCESS && $transaction->canTransitionTo($status)) {
+                $this->setActionAmount($transaction, max((float) $this->getActionAmount($transaction), $result['amount']));
+                $transaction->status = $status;
+            }
+
+            $this->setPaymentData($transaction, $result);
+            if (!$this->paymentRepository->save($transaction)) {
+                throw new \Exception('Failed to save payment information.');
+            }
+
+            $combined = IPayStatuses::getCombinedStatus($this->pay->status ?? null, $this->loy->status ?? null);
+            if ($combined === $status) {
+                $total = $this->getActionAmount($this->loy) + $this->getActionAmount($this->pay);
+                $this->createInvoiceAndMarkAsPaid($order, $total, $combined);
+            }
+        });
     }
 
     protected function setPaymentData(BTIPayPayment $transaction, array $data)
@@ -236,6 +245,8 @@ class CaptureService
 
     private function setPayments(array $payments)
     {
+        $this->pay = null;
+        $this->loy = null;
         foreach ($payments as $pay) {
             if (!$this->pay && $pay->currency !== 'LOY') {
                 $this->pay = $pay;
@@ -347,11 +358,7 @@ class CaptureService
             // Mark the order as paid and generate invoice,
             // The total_paid_real updated by orderPayment amount classes/order/Order.php:1962 based on $orderPayment->amount
             if ($order && !$order->hasInvoice()) {
-                if ($totalAmountCaptured < $order->total_paid) {
-                    $orderStatus = $this->getPartialCaptureOrderStatus();
-                } else {
-                    $orderStatus = $this->getOrderStatusForEntireAmount(); // Set the order status to "Payment accepted"
-                }
+                $orderStatus = $this->btConfig->getCaptureOrderStatus($totalAmountCaptured, $order->total_paid);
 
                 if ($order->current_state != $orderStatus) {
                     if ($paymentStatus == IPayStatuses::STATUS_DEPOSITED) {
@@ -391,22 +398,5 @@ class CaptureService
             'order_name' => $order->getUniqReference(),
             'message' => $message,
         ]);
-    }
-
-    /**
-     * Get Order status when the transaction is fully captured or canceled
-     *
-     * @return int
-     */
-    protected function getOrderStatusForEntireAmount()
-    {
-        return (int) \Configuration::get('PS_OS_PAYMENT');
-    }
-
-    private function getPartialCaptureOrderStatus()
-    {
-        return $this->btConfig->getPartialCaptureStatus()
-            ?: (int) \Configuration::get(BTiPayConfig::BTIPAY_STATUS_PARTIAL_CAPTURE)
-            ?: (int) \Configuration::get('PS_OS_PAYMENT');
     }
 }

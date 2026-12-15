@@ -48,7 +48,7 @@ class PaymentRepository
         $sql->where('`order_id` = ' . (int) $orderId);
 
         try {
-            $results = \Db::getInstance()->executeS($sql);
+            $results = \Db::getInstance()->executeS($sql, true, false);
             $payments = [];
 
             foreach ($results as $result) {
@@ -238,7 +238,7 @@ class PaymentRepository
         $sql->where('`ipay_id` = "' . $escapedIPayId . '"');
 
         try {
-            $result = \Db::getInstance()->getRow($sql);
+            $result = \Db::getInstance()->getRow($sql, false);
             if (!$result) {
                 return null;
             }
@@ -296,6 +296,27 @@ class PaymentRepository
         $payment->capture_amount = $response->getTotalDepositedAmount();
     }
 
+    /** Returns null if the loyalty response would overwrite a newer payment or another order. */
+    public function prepareLoyaltyPayment(
+        BTIPayPayment $parent,
+        string $loyId,
+        ResponseModelInterface $details
+    ): ?BTIPayPayment {
+        $payment = $this->findByIPayId($loyId);
+        if (!$payment) {
+            $payment = new BTIPayPayment();
+            $payment->order_id = $parent->order_id;
+            $payment->payment_tries = 0;
+        } elseif ((int) $payment->order_id !== (int) $parent->order_id
+            || !$payment->canTransitionTo($details->getStatus(), $details->getTotalDepositedAmount())) {
+            return null;
+        }
+
+        $this->updatePaymentFromResponse($payment, $details, $loyId, $parent->ipay_id);
+
+        return $payment;
+    }
+
     public function setPayments(array $payments)
     {
         foreach ($payments as $pay) {
@@ -309,15 +330,9 @@ class PaymentRepository
 
     public function setPaymentsByOrderId($orderId)
     {
-        $payments = $this->findByOrderId($orderId);
-
-        foreach ($payments as $pay) {
-            if (!$this->getPayTransaction() && $pay->currency !== 'LOY') {
-                $this->setPayTransaction($pay);
-            } elseif (!$this->getLoyTransaction() && $pay->currency === 'LOY') {
-                $this->setLoyTransaction($pay);
-            }
-        }
+        $this->payTransaction = null;
+        $this->loyTransaction = null;
+        $this->setPayments($this->findByOrderId($orderId));
     }
 
     public function getPayTransaction(): ?BTIPayPayment

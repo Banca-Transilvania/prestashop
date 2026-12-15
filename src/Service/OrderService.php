@@ -47,21 +47,20 @@ class OrderService
         $this->config = $config;
     }
 
-    public function updateOrderStatus($order)
+    public function updateOrderStatus($order, ?callable $updatePayment = null)
     {
         $orderId = $order instanceof \Order ? (int) $order->id : (int) $order;
 
-        OrderLock::run($orderId, function (\Order $order) {
+        OrderLock::run($orderId, function (\Order $order) use ($updatePayment) {
+            if ($updatePayment) {
+                $updatePayment($order);
+            }
             $this->applyOrderStatus($order);
         });
     }
 
     private function applyOrderStatus(\Order $order)
     {
-        if (!\Validate::isLoadedObject($order)) {
-            throw new \Exception('Order not found.');
-        }
-
         $this->paymentRepository->setPaymentsByOrderId($order->id);
 
         $payStatus = $this->paymentRepository->getPayTransaction()->status ?? null;
@@ -69,6 +68,18 @@ class OrderService
 
         $paymentStatus = IPayStatuses::getCombinedStatus($payStatus, $loyStatus);
         $orderStatus = $order->current_state;
+
+        if ($paymentStatus === IPayStatuses::STATUS_DEPOSITED) {
+            $loyCaptured = $this->paymentRepository->getLoyTransaction()->capture_amount ?? 0;
+            $paymentCaptured = $this->paymentRepository->getPayTransaction()->capture_amount ?? 0;
+            $totalCaptured = $loyCaptured + $paymentCaptured;
+            $captureState = $this->config->getCaptureOrderStatus($totalCaptured, $order->total_paid);
+            if ($captureState != $orderStatus) {
+                $this->createInvoiceAndMarkAsPaid($order, $totalCaptured, $captureState);
+            }
+
+            return;
+        }
 
         $newOrderStatus = $this->mapStatusToOrderState($paymentStatus);
 
@@ -89,15 +100,8 @@ class OrderService
                 return;
             }
 
-            if ($newOrderStatus == $this->mapStatusToOrderState(IPayStatuses::STATUS_DEPOSITED)) {
-                $loyCaptured = $this->paymentRepository->getLoyTransaction()->capture_amount ?? 0;
-                $paymentCaptured = $this->paymentRepository->getPayTransaction()->capture_amount ?? 0;
-                $totalAmountCaptured = $loyCaptured + $paymentCaptured;
-                $this->createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $newOrderStatus);
-            } else {
-                $order->setCurrentState($newOrderStatus);
-                $order->update();
-            }
+            $order->setCurrentState($newOrderStatus);
+            $order->update();
         }
     }
 
