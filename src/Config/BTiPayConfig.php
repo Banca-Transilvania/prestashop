@@ -153,7 +153,8 @@ class BTiPayConfig
 
     public function getApproveOrderStatus()
     {
-        return (int) $this->configuration->get(self::APPROVED_ORDER_STATUS);
+        return (int) $this->configuration->get(self::APPROVED_ORDER_STATUS)
+            ?: (int) $this->configuration->get(self::BTIPAY_STATUS_APPROVED);
     }
 
     public function getPartialCaptureStatus()
