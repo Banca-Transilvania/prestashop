@@ -25,6 +25,7 @@ use BTiPay\Config\BTiPayConfig;
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Entity\BTIPayRefund;
 use BTiPay\Exception\BTRefundException;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
 use BTransilvania\Api\Model\Response\DepositResponse;
@@ -206,7 +207,9 @@ class CaptureService
             $loyCaptured = $this->getActionAmount($this->loy) ?? 0;
             $paymentCaptured = $this->getActionAmount($this->pay) ?? 0;
             $totalAmountCaptured = $loyCaptured + $paymentCaptured;
-            $this->createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $paymentStatus);
+            OrderLock::run((int) $order->id, function (\Order $order) use ($totalAmountCaptured, $paymentStatus) {
+                $this->createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $paymentStatus);
+            });
         }
     }
 
