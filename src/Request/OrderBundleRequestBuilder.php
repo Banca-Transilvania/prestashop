@@ -83,7 +83,8 @@ class OrderBundleRequestBuilder implements BuilderInterface
             $data['postAddress'] = $address1;
         } else {
             $data['postAddress'] = substr($address1, 0, self::ADDRESS_MAX_LENGTH);
-            $remainder = substr($address1, self::ADDRESS_MAX_LENGTH) . $remainder;
+            $overflow = substr($address1, self::ADDRESS_MAX_LENGTH);
+            $remainder = $remainder === '' ? $overflow : rtrim($overflow) . ' ' . ltrim($remainder);
         }
 
         if (!empty($remainder)) {
