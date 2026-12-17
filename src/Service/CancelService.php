@@ -46,15 +46,7 @@ class CancelService extends CaptureService
         return IPayStatuses::STATUS_APPROVED;
     }
 
-    /**
-     * @param \Order $order
-     * @param float $totalAmountCaptured
-     *
-     * @return bool
-     *
-     * @throws \Exception
-     */
-    protected function createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $paymentStatus)
+    protected function completeAction(\Order $order): void
     {
         try {
             if (!\Validate::isLoadedObject($order)) {
@@ -62,9 +54,9 @@ class CancelService extends CaptureService
             }
 
             if ($order && !$order->hasInvoice()) {
-                $paymentAcceptedStatusId = $this->getOrderStatusForEntireAmount(); // Set the order status to "Payment accepted"
-                if ($order->current_state != $paymentAcceptedStatusId) {
-                    $order->setCurrentState($paymentAcceptedStatusId);
+                $canceledStatusId = $this->getOrderStatusForEntireAmount();
+                if ($order->current_state != $canceledStatusId) {
+                    $order->setCurrentState($canceledStatusId);
                     $order->update();
 
                     $msg = new \Message();
@@ -73,15 +65,11 @@ class CancelService extends CaptureService
                     $msg->private = 1;
                     $msg->add();
                 }
-
-                return true;
             }
         } catch (\Exception $e) {
             $this->logger->error('Failed to mark order as paid: ' . $e->getMessage());
             throw new \Exception('Error processing order payment status.');
         }
-
-        return false;
     }
 
     /**

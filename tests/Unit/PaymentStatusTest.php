@@ -34,11 +34,11 @@ use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\YamlFileLoader;
 
-if (PHP_SAPI !== 'cli') {
+if (!defined('_PS_VERSION_')) {
     exit;
 }
 
-// Run with php -d auto_prepend_file=/path/to/prestashop/vendor/autoload.php phpunit.phar tests/Unit/PaymentStatusTest.php
+// Run each test file separately so the fixtures and PrestaShop do not both define ObjectModel.
 final class PaymentStatusTest extends TestCase
 {
     private ContainerBuilder $services;
@@ -46,10 +46,9 @@ final class PaymentStatusTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        if (defined('_PS_VERSION_')) {
+        if (PHP_SAPI !== 'cli' || defined('_DB_NAME_') || class_exists('ObjectModel', false) || class_exists('Db', false)) {
             self::markTestSkipped('Run the payment fixtures separately from a bootstrapped store.');
         }
-        define('_PS_VERSION_', '9.2.1');
         require_once __DIR__ . '/PaymentFixtures.php';
     }
 
@@ -72,7 +71,7 @@ final class PaymentStatusTest extends TestCase
         ];
         $this->services = new ContainerBuilder();
         $loader = new YamlFileLoader($this->services, new FileLocator(__DIR__ . '/../../config'));
-        $loader->load('common.yml');
+        $loader->load('admin/services.yml');
         $this->client = $this->createMock(ClientInterface::class);
         $this->services->set(BtpayClient::class, $this->client);
         $this->services->set('btipay.logger', new Logger('test', [new NullHandler()]));
@@ -357,5 +356,241 @@ final class PaymentStatusTest extends TestCase
     public function lockFailures(): array
     {
         return [[0], [null], [false]];
+    }
+
+    private function depositWebhook(string $id = 'card'): void
+    {
+        $this->services->get('btipay.webhook.service')->executeWebhook((object) [
+            'operation' => 'deposited', 'status' => 1, 'mdOrder' => $id,
+        ]);
+    }
+
+    private function splitDetails(string $status, int $pointsAmount): array
+    {
+        $cardAmount = 10000 - $pointsAmount;
+        $card = $this->response($status, $status === 'DEPOSITED' ? $cardAmount : 0);
+        $card->fromArray([
+            'amount' => $cardAmount,
+            'attributes' => [(object) ['name' => 'loyalties', 'value' => 'LOY:points']],
+        ] + $card->toArray());
+        $points = $this->response($status, $status === 'DEPOSITED' ? $pointsAmount : 0);
+        $points->fromArray(['currency' => 777, 'amount' => $pointsAmount] + $points->toArray());
+        $card->paymentAmountInfo->approvedAmount = $cardAmount;
+        $points->paymentAmountInfo->approvedAmount = $pointsAmount;
+
+        return [$card, $points];
+    }
+
+    public function testDepositBeforeReturnIncludesLoyaltyWithoutPriorApproval(): void
+    {
+        \Order::$state = 14;
+        \Db::$payments['card']['status'] = 'PENDING';
+        [$card, $points] = $this->splitDetails('DEPOSITED', 2000);
+        $this->client->method('getPaymentDetails')->willReturnCallback(function ($request) use ($card, $points) {
+            self::assertFalse(\Db::$locked);
+
+            return $request['orderId'] === 'card' ? $card : $points;
+        });
+
+        $this->depositWebhook();
+        self::assertEquals(100, \OrderPayment::$paid);
+        self::assertEquals(20, \Db::$payments['points']['capture_amount']);
+        self::assertSame([2], \Order::$history);
+
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $card);
+        $this->depositWebhook();
+        self::assertSame([2], \Order::$history);
+        self::assertEquals(100, \OrderPayment::$paid);
+    }
+
+    /** @dataProvider loyaltyCaptureCases */
+    public function testCaptureWithLoyalty(bool $webhookOnly, int $amount, int $expectedState): void
+    {
+        \Db::$payments['card']['amount'] = 60;
+        \Db::$payments['points'] = [
+            'id' => 2, 'order_id' => 7, 'ipay_id' => 'points', 'currency' => 'LOY',
+            'status' => 'APPROVED', 'amount' => 40, 'capture_amount' => 0,
+        ];
+        [$card, $points] = $this->splitDetails('APPROVED', 4000);
+        [$cardDeposit, $pointsDeposit] = $this->splitDetails('DEPOSITED', 4000);
+        if ($webhookOnly) {
+            $this->client->method('getPaymentDetails')->willReturn($pointsDeposit);
+        } else {
+            $this->client->method('getPaymentDetails')->willReturnOnConsecutiveCalls($card, $points, $pointsDeposit);
+            $command = $this->createMock(CommandInterface::class);
+            $command->method('execute')->willReturnOnConsecutiveCalls($pointsDeposit, $cardDeposit);
+            $this->services->set('btipay.capture.command', $command);
+            $this->services->get('btipay.capture.service')->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', $amount);
+            self::assertEquals($amount, \OrderPayment::$paid);
+            self::assertSame([$expectedState], \Order::$history);
+        }
+
+        $this->depositWebhook('points');
+        self::assertEquals($amount, \OrderPayment::$paid);
+        self::assertSame([$expectedState], \Order::$history);
+        self::assertSame($amount === 40 ? 'APPROVED' : 'DEPOSITED', \Db::$payments['card']['status']);
+    }
+
+    public function loyaltyCaptureCases(): array
+    {
+        return [
+            'loyalty webhook without admin' => [true, 40, 17],
+            'only loyalty captured by admin' => [false, 40, 17],
+            'admin captures both legs' => [false, 100, 2],
+        ];
+    }
+
+    public function testIncreasingDepositsUpdateAmountAndAdvancePartialInvoiceOnlyOnce(): void
+    {
+        $this->client->method('getPaymentDetails')->willReturnOnConsecutiveCalls(
+            $this->response('DEPOSITED', 4000), $this->response('DEPOSITED', 8000),
+            $this->response('DEPOSITED', 4000), $this->response('DEPOSITED', 10000),
+            $this->response('DEPOSITED', 10000)
+        );
+        foreach ([40, 80, 80, 100, 100] as $expected) {
+            $this->depositWebhook();
+            self::assertEquals($expected, \OrderPayment::$paid);
+            self::assertEquals($expected, \Db::$payments['card']['capture_amount']);
+        }
+
+        self::assertSame([17, 2], \Order::$history);
+    }
+
+    public function testFullReturnAdvancesInvoicedPartialAndKeepsLoyaltyOnReplay(): void
+    {
+        \Order::$state = 17;
+        \Db::$payments['card']['status'] = 'DEPOSITED';
+        \Db::$payments['card']['capture_amount'] = 40;
+        [$card, $points] = $this->splitDetails('DEPOSITED', 2000);
+        $this->client->method('getPaymentDetails')->willReturn($points);
+        $handler = $this->services->get('btipay.payment_details.handler');
+        $subject = ['ipayId' => 'card', 'saveCard' => false];
+        $handler->handle($subject, $card);
+        self::assertSame([2], \Order::$history);
+        $handler->handle($subject, $this->response('DEPOSITED', 8000));
+        self::assertEquals(100, \OrderPayment::$paid);
+        self::assertSame([2], \Order::$history);
+    }
+
+    public function testDepositDoesNotReopenShippedOrder(): void
+    {
+        \Order::$state = 4;
+        $deposit = $this->response('DEPOSITED', 10000);
+        $this->client->method('getPaymentDetails')->willReturn($deposit);
+        $this->depositWebhook();
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $deposit);
+        self::assertSame([], \Order::$history);
+    }
+
+    public function testWebhookLockExceptionRequestsRetryWithoutUpdatingPayment(): void
+    {
+        $error = new \RuntimeException('GET_LOCK failed');
+        \Db::$beforeLock = function () use ($error) {
+            throw $error;
+        };
+        $this->client->method('getPaymentDetails')->willReturn($this->response('DEPOSITED', 10000));
+        try {
+            $this->depositWebhook();
+            self::fail('Expected a retryable lock failure.');
+        } catch (CouldNotHandleLocking $e) {
+            self::assertSame($error, $e->getPrevious());
+            self::assertSame('APPROVED', \Db::$payments['card']['status']);
+            self::assertSame(0, \OrderPayment::$paid);
+            self::assertSame([], \Order::$history);
+        }
+    }
+
+    public function testSecondAdminCaptureUsesBankTotalBeforeTheCommand(): void
+    {
+        \Order::$state = 17;
+        \OrderPayment::$paid = 40;
+        \Db::$payments['card']['capture_amount'] = 40;
+        \Db::$payments['card']['status'] = 'DEPOSITED';
+        $before = $this->response('DEPOSITED', 4000);
+        $before->paymentAmountInfo->approvedAmount = 6000;
+        $this->client->method('getPaymentDetails')->willReturn($before);
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::once())->method('execute')->willReturn($this->response('DEPOSITED', 10000));
+        $this->services->set('btipay.capture.command', $command);
+
+        $this->services->get('btipay.capture.service')->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', 60);
+        self::assertEquals(100, \OrderPayment::$paid);
+        self::assertSame([2], \Order::$history);
+    }
+
+    public function testLoyaltyPaymentSurvivesCardCommandFailure(): void
+    {
+        \Db::$payments['card']['amount'] = 60;
+        \Db::$payments['points'] = [
+            'id' => 2, 'order_id' => 7, 'ipay_id' => 'points', 'currency' => 'LOY',
+            'status' => 'APPROVED', 'amount' => 40, 'capture_amount' => 0,
+        ];
+        [$card, $points] = $this->splitDetails('APPROVED', 4000);
+        $this->client->method('getPaymentDetails')->willReturnOnConsecutiveCalls($card, $points);
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::exactly(2))->method('execute')->willReturnCallback(function ($request) {
+            if ($request['ipayId'] === 'card') {
+                throw new \RuntimeException('Card command failed');
+            }
+
+            return $this->response('DEPOSITED', 4000);
+        });
+        $this->services->set('btipay.capture.command', $command);
+
+        try {
+            $this->services->get('btipay.capture.service')->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', 100);
+            self::fail('Expected the card error to reach the merchant.');
+        } catch (\RuntimeException $error) {
+            self::assertSame('Card command failed', $error->getMessage());
+        }
+        self::assertEquals(40, \OrderPayment::$paid);
+        self::assertSame([17], \Order::$history);
+    }
+
+    public function testFullReturnUsesNewerLoyaltyDepositWhenFetchedDetailsAreStale(): void
+    {
+        \Order::$state = 17;
+        \OrderPayment::$paid = 20;
+        \Db::$payments['points'] = [
+            'id' => 2, 'order_id' => 7, 'ipay_id' => 'points', 'parent_ipay_id' => 'card',
+            'currency' => 'LOY', 'status' => 'DEPOSITED', 'amount' => 20, 'capture_amount' => 20,
+        ];
+        [$card] = $this->splitDetails('DEPOSITED', 2000);
+        [, $stalePoints] = $this->splitDetails('APPROVED', 2000);
+        $this->client->method('getPaymentDetails')->willReturn($stalePoints);
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $card);
+
+        self::assertEquals(100, \OrderPayment::$paid);
+        self::assertSame([2], \Order::$history);
+        self::assertEquals(20, \Db::$payments['points']['capture_amount']);
+    }
+
+    public function testReturnRecordsLoyaltyCaptureWhenCardRemainsApproved(): void
+    {
+        \Configuration::$values['BTIPAY_APPROVED_ORDER_STATUS'] = 2;
+        \Order::$state = 2;
+        [$card] = $this->splitDetails('APPROVED', 4000);
+        [, $points] = $this->splitDetails('DEPOSITED', 4000);
+        $this->client->method('getPaymentDetails')->willReturn($points);
+
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $card);
+        self::assertSame([17], \Order::$history);
+        self::assertEquals(40, \OrderPayment::$paid);
+        self::assertSame('APPROVED', \Db::$payments['card']['status']);
+    }
+
+    public function testRetryDoesNotIncludeLoyaltyFromThePreviousCardPayment(): void
+    {
+        \Db::$payments['points'] = [
+            'id' => 2, 'order_id' => 7, 'ipay_id' => 'points', 'parent_ipay_id' => 'old-card',
+            'currency' => 'LOY', 'status' => 'DEPOSITED', 'amount' => 20, 'capture_amount' => 20,
+        ];
+        $card = $this->response('DEPOSITED', 8000);
+        $this->client->method('getPaymentDetails')->willReturn($card);
+        $this->depositWebhook();
+        self::assertEquals(80, \OrderPayment::$paid);
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $card);
+        self::assertEquals(80, \OrderPayment::$paid);
+        self::assertSame([17], \Order::$history);
     }
 }

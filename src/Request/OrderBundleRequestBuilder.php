@@ -77,22 +77,19 @@ class OrderBundleRequestBuilder implements BuilderInterface
         $address1 = $address->address1 ?? '';
         $remainder = $address->address2 ?? '';
 
-        $data = [];
-
-        if (strlen($address1) <= self::ADDRESS_MAX_LENGTH) {
-            $data['postAddress'] = $address1;
-        } else {
-            $data['postAddress'] = substr($address1, 0, self::ADDRESS_MAX_LENGTH);
-            $overflow = substr($address1, self::ADDRESS_MAX_LENGTH);
+        $first = mb_strcut($address1, 0, self::ADDRESS_MAX_LENGTH, 'UTF-8');
+        $data = ['postAddress' => $first];
+        $overflow = substr($address1, strlen($first));
+        if ($overflow !== '') {
             $remainder = $remainder === '' ? $overflow : rtrim($overflow) . ' ' . ltrim($remainder);
         }
 
-        if (!empty($remainder)) {
-            if (strlen($remainder) <= self::ADDRESS_MAX_LENGTH) {
-                $data['postAddress2'] = trim($remainder);
-            } else {
-                $data['postAddress2'] = substr($remainder, 0, self::ADDRESS_MAX_LENGTH);
-                $data['postAddress3'] = substr(trim(substr($remainder, self::ADDRESS_MAX_LENGTH)), 0, self::ADDRESS_MAX_LENGTH);
+        if ($remainder !== '') {
+            $second = mb_strcut($remainder, 0, self::ADDRESS_MAX_LENGTH, 'UTF-8');
+            $third = trim(substr($remainder, strlen($second)));
+            $data['postAddress2'] = $third === '' ? trim($second) : $second;
+            if ($third !== '') {
+                $data['postAddress3'] = mb_strcut($third, 0, self::ADDRESS_MAX_LENGTH, 'UTF-8');
             }
         }
 

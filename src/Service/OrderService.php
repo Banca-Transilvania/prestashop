@@ -63,20 +63,11 @@ class OrderService
     {
         $this->paymentRepository->setPaymentsByOrderId($order->id);
 
-        $payStatus = $this->paymentRepository->getPayTransaction()->status ?? null;
-        $loyStatus = $this->paymentRepository->getLoyTransaction()->status ?? null;
-
-        $paymentStatus = IPayStatuses::getCombinedStatus($payStatus, $loyStatus);
+        $paymentStatus = $this->paymentRepository->getOrderPaymentStatus();
         $orderStatus = $order->current_state;
 
         if ($paymentStatus === IPayStatuses::STATUS_DEPOSITED) {
-            $loyCaptured = $this->paymentRepository->getLoyTransaction()->capture_amount ?? 0;
-            $paymentCaptured = $this->paymentRepository->getPayTransaction()->capture_amount ?? 0;
-            $totalCaptured = $loyCaptured + $paymentCaptured;
-            $captureState = $this->config->getCaptureOrderStatus($totalCaptured, $order->total_paid);
-            if ($captureState != $orderStatus) {
-                $this->createInvoiceAndMarkAsPaid($order, $totalCaptured, $captureState);
-            }
+            $this->syncCapture($order);
 
             return;
         }
@@ -102,6 +93,20 @@ class OrderService
 
             $order->setCurrentState($newOrderStatus);
             $order->update();
+        }
+    }
+
+    public function syncCapture(\Order $order): void
+    {
+        $totalCaptured = $this->paymentRepository->getCapturedAmount();
+        if ($totalCaptured <= 0) {
+            return;
+        }
+
+        $this->saveCapturedPayment($order, $totalCaptured);
+        $captureState = $this->config->getCaptureOrderStatus($totalCaptured, $order->total_paid);
+        if ($captureState != $order->current_state && $this->config->canApplyCapture($order->current_state)) {
+            $this->setOrderState($order, $captureState, 'Payment captured.');
         }
     }
 
@@ -141,58 +146,26 @@ class OrderService
         ]);
     }
 
-    /**
-     * @param \Order $order
-     * @param float $totalAmountCaptured
-     *
-     * @return bool
-     *
-     * @throws \Exception
-     */
-    protected function createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $newOrderStatus)
+    private function saveCapturedPayment(\Order $order, float $total): void
     {
-        try {
-            if (!\Validate::isLoadedObject($order)) {
-                throw new \Exception('Order not found.');
+        $payments = \OrderPayment::getByOrderReference($order->reference);
+        if ($payments) {
+            $payment = array_shift($payments);
+            if (round($payment->amount * 100) === round($total * 100)) {
+                return;
             }
-
-            /** @var \OrderPayment $orderPayments */
-            $orderPayments = \OrderPayment::getByOrderReference($order->reference);
-            if (count($orderPayments) > 0) {
-                $orderPayment = array_shift($orderPayments);
-            } else {
-                // No OrderPayment yet (customer never returned; webhook is the
-                // sole finalizer). Create it instead of failing.
-                $orderPayment = new \OrderPayment();
-                $orderPayment->order_reference = $order->reference;
-                $orderPayment->id_currency = $order->id_currency;
-                $orderPayment->payment_method = $order->payment;
-                $orderPayment->transaction_id = $this->paymentRepository->getPayTransaction()->ipay_id ?? null;
-                $orderPayment->date_add = date('Y-m-d H:i:s');
-            }
-
-            $orderPayment->amount = $totalAmountCaptured;
-
-            if (!$orderPayment->save()) {
-                throw new \Exception('Failed to save payment information.');
-            }
-
-            $this->logger->info('Order and payment marked as paid.');
-
-            if ($order && !$order->hasInvoice()) {
-                $this->setOrderState($order, $newOrderStatus, 'Invoice generated programmatically.');
-
-                if ($order->hasInvoice()) {
-                    return true;
-                } else {
-                    throw new \Exception('Invoice creation failed.');
-                }
-            }
-        } catch (\Exception $e) {
-            $this->logger->error('Failed to mark order as paid: ' . $e->getMessage());
-            throw new \Exception('Error processing order payment status.');
+        } else {
+            $payment = new \OrderPayment();
+            $payment->order_reference = $order->reference;
+            $payment->id_currency = $order->id_currency;
+            $payment->payment_method = $order->payment;
+            $payment->transaction_id = $this->paymentRepository->getPayTransaction()->ipay_id ?? null;
+            $payment->date_add = date('Y-m-d H:i:s');
         }
 
-        return false;
+        $payment->amount = $total;
+        if (!$payment->save()) {
+            throw new \Exception('Failed to save payment information.');
+        }
     }
 }

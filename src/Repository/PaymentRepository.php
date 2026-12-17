@@ -319,20 +319,50 @@ class PaymentRepository
 
     public function setPayments(array $payments)
     {
-        foreach ($payments as $pay) {
-            if (!$this->getPayTransaction() && $pay->currency !== 'LOY') {
-                $this->setPayTransaction($pay);
-            } elseif (!$this->getLoyTransaction() && $pay->currency === 'LOY') {
-                $this->setLoyTransaction($pay);
+        $this->payTransaction = null;
+        $this->loyTransaction = null;
+        foreach ($payments as $payment) {
+            if ($payment->currency !== 'LOY') {
+                $this->payTransaction = $payment;
+                break;
+            }
+        }
+
+        foreach ($payments as $payment) {
+            if ($payment->currency !== 'LOY') {
+                continue;
+            }
+
+            // A retry can leave a loyalty row linked to an earlier card transaction.
+            if (!$this->payTransaction || !$payment->parent_ipay_id || $payment->parent_ipay_id === $this->payTransaction->ipay_id) {
+                $this->loyTransaction = $payment;
+                break;
             }
         }
     }
 
     public function setPaymentsByOrderId($orderId)
     {
-        $this->payTransaction = null;
-        $this->loyTransaction = null;
         $this->setPayments($this->findByOrderId($orderId));
+    }
+
+    public function getCapturedAmount(): float
+    {
+        return ($this->payTransaction->capture_amount ?? 0) + ($this->loyTransaction->capture_amount ?? 0);
+    }
+
+    public function getOrderPaymentStatus(): ?string
+    {
+        $card = $this->payTransaction->status ?? null;
+        $loyalty = $this->loyTransaction->status ?? null;
+        $status = IPayStatuses::getCombinedStatus($card, $loyalty);
+        if ($status === IPayStatuses::STATUS_APPROVED
+            && in_array(IPayStatuses::STATUS_DEPOSITED, [$card, $loyalty], true)
+            && $this->getCapturedAmount() > 0) {
+            return IPayStatuses::STATUS_DEPOSITED;
+        }
+
+        return $status;
     }
 
     public function getPayTransaction(): ?BTIPayPayment

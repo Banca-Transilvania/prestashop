@@ -41,17 +41,29 @@ class OrderLock
      */
     public static function run(int $orderId, callable $callback)
     {
-        $db = \Db::getInstance();
-        $name = "'" . pSQL(self::lockName($orderId)) . "'";
-        $sql = 'SELECT GET_LOCK(' . $name . ', ' . self::TIMEOUT_SECONDS . ')';
-        $result = $db->getValue($sql, false);
-        if ($result === 0 || $result === '0') {
+        $cause = null;
+        try {
+            $db = \Db::getInstance();
+            $name = "'" . pSQL(self::lockName($orderId)) . "'";
+            $sql = 'SELECT GET_LOCK(' . $name . ', ' . self::TIMEOUT_SECONDS . ')';
             $result = $db->getValue($sql, false);
+            if ($result === 0 || $result === '0') {
+                $result = $db->getValue($sql, false);
+            }
+        } catch (\Throwable $e) {
+            $cause = $e;
+            $result = false;
         }
 
         if ((int) $result !== 1) {
-            \PrestaShopLogger::addLog('BT iPay could not lock order ' . $orderId, 3);
-            throw new CouldNotHandleLocking('Order update pending. Check the bank status before repeating the operation.');
+            $message = 'BT iPay could not lock order ' . $orderId;
+            try {
+                \PrestaShopLogger::addLog($message, 3);
+            } catch (\Throwable $logError) {
+                error_log($message);
+            }
+
+            throw new CouldNotHandleLocking('Order update pending. Check the bank status before repeating the operation.', 0, $cause);
         }
 
         try {

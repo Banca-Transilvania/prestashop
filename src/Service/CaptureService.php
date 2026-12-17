@@ -40,9 +40,7 @@ class CaptureService
 {
     protected string $action = 'capture';
 
-    protected ?BTIPayPayment $pay = null;
-    protected ?BTIPayPayment $loy = null;
-
+    private OrderService $orderService;
     protected BTiPayConfig $btConfig;
     protected PaymentRepository $paymentRepository;
     protected PaymentDetailsService $paymentDetailsService;
@@ -54,13 +52,15 @@ class CaptureService
         PaymentRepository $paymentRepository,
         PaymentDetailsService $paymentDetailsService,
         CommandInterface $captureCommand,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        OrderService $orderService
     ) {
         $this->btConfig = $btConfig;
         $this->paymentRepository = $paymentRepository;
         $this->paymentDetailsService = $paymentDetailsService;
         $this->captureCommand = $captureCommand;
         $this->logger = $logger;
+        $this->orderService = $orderService;
     }
 
     /**
@@ -77,25 +77,12 @@ class CaptureService
 
         /** @var \Order $order */
         $order = $data['order'];
-        $payments = $this->paymentRepository->findByOrderId($order->id);
-
-        $this->setPayments($payments);
-
-        $paymentDetails = null;
+        $this->paymentRepository->setPaymentsByOrderId($order->id);
+        $pay = $this->paymentRepository->getPayTransaction();
+        $loyalty = $this->paymentRepository->getLoyTransaction();
+        $paymentDetails = $pay ? $this->paymentDetailsService->get($pay->ipay_id) : null;
         $loyDetails = null;
-
-        if ($this->pay) {
-            $paymentDetails = $this->paymentDetailsService->get($this->pay->ipay_id);
-        }
-
-        $loyId = null;
-        if ($this->loy) {
-            $loyId = $this->loy->ipay_id;
-        }
-
-        if ($paymentDetails) {
-            $loyId = $paymentDetails->getLoyId();
-        }
+        $loyId = $paymentDetails ? $paymentDetails->getLoyId() : ($loyalty->ipay_id ?? null);
 
         if ($loyId) {
             /** @var GetOrderStatusResponseModel $loyDetails */
@@ -105,8 +92,8 @@ class CaptureService
         $totalApproved = $this->calculateTotalApproved($paymentDetails, $loyDetails);
 
         if ($amount <= 0 && $this->action !== 'cancel') {
-            $this->logger->info($this->action . ' amount is equal with 0' . $this->pay->currency);
-            throw new \Exception($this->action . ' amount is equal with 0' . $this->pay->currency);
+            $this->logger->info($this->action . ' amount is equal with 0' . $pay->currency);
+            throw new \Exception($this->action . ' amount is equal with 0' . $pay->currency);
         }
 
         if (!$amount) {
@@ -154,7 +141,7 @@ class CaptureService
                     }
                 }
 
-                $this->recordAction($order->id, $data['loy']);
+                $this->recordAction($order->id, $data['loy'], $loyDetails, $paymentDetails && $maxCapture > 0);
             }
         }
 
@@ -162,17 +149,24 @@ class CaptureService
             $amountApproved = $paymentDetails->getTotalAvailableForCancel();
             $amountApproved = $this->determineAmount($maxCapture, $amountApproved);
             $captureSubject = [
-                'ipayId' => $this->pay->ipay_id,
+                'ipayId' => $pay->ipay_id,
                 'amount' => $amountApproved,
                 'order_id' => $order->id,
             ];
 
-            /** @var DepositResponse $paymentRefundResponse */
-            $paymentCaptureResponse = $this->captureCommand->execute($captureSubject);
+            try {
+                $paymentCaptureResponse = $this->captureCommand->execute($captureSubject);
+            } catch (\Throwable $e) {
+                if ($this->action === 'capture' && ($data['loy']['status'] ?? null) === BTIPayRefund::SUCCESS) {
+                    $this->orderService->updateOrderStatus($order->id);
+                }
+
+                throw $e;
+            }
 
             $data['pay'] = [
                 'order_id' => $order->id,
-                'ipay_id' => $this->pay->ipay_id,
+                'ipay_id' => $pay->ipay_id,
                 'amount' => $amountApproved,
                 'status' => BTIPayRefund::FAILED,
                 'type' => BTIPayRefund::NONE_REFUND,
@@ -190,22 +184,32 @@ class CaptureService
                 }
             }
 
-            $this->recordAction($order->id, $data['pay']);
+            $this->recordAction($order->id, $data['pay'], $paymentDetails);
         }
     }
 
-    private function recordAction(int $orderId, array $result): void
-    {
-        OrderLock::run($orderId, function (\Order $order) use ($result) {
-            $this->setPayments($this->paymentRepository->findByOrderId($order->id));
-            $transaction = $result['ipay_id'] === ($this->pay->ipay_id ?? null) ? $this->pay : $this->loy;
+    private function recordAction(
+        int $orderId,
+        array $result,
+        GetOrderStatusResponseModel $before,
+        bool $cardPending = false
+    ): void {
+        $total = $result['amount'];
+        if ($this->action === 'capture') {
+            $total += $before->getTotalDepositedAmount();
+        }
+
+        OrderLock::run($orderId, function (\Order $order) use ($result, $cardPending, $total) {
+            $this->paymentRepository->setPaymentsByOrderId($order->id);
+            $pay = $this->paymentRepository->getPayTransaction();
+            $transaction = $result['ipay_id'] === ($pay->ipay_id ?? null) ? $pay : $this->paymentRepository->getLoyTransaction();
             if (!$transaction || $transaction->ipay_id !== $result['ipay_id']) {
                 throw new \Exception('Payment no longer belongs to the order.');
             }
 
             $status = $this->getSuccessBTStatus();
             if ($result['status'] === BTIPayRefund::SUCCESS && $transaction->canTransitionTo($status)) {
-                $this->setActionAmount($transaction, max((float) $this->getActionAmount($transaction), $result['amount']));
+                $this->setActionAmount($transaction, max((float) $this->getActionAmount($transaction), $total));
                 $transaction->status = $status;
             }
 
@@ -214,10 +218,8 @@ class CaptureService
                 throw new \Exception('Failed to save payment information.');
             }
 
-            $combined = IPayStatuses::getCombinedStatus($this->pay->status ?? null, $this->loy->status ?? null);
-            if ($combined === $status) {
-                $total = $this->getActionAmount($this->loy) + $this->getActionAmount($this->pay);
-                $this->createInvoiceAndMarkAsPaid($order, $total, $combined);
+            if (!$cardPending && $this->paymentRepository->getOrderPaymentStatus() === $status) {
+                $this->completeAction($order);
             }
         });
     }
@@ -241,19 +243,6 @@ class CaptureService
         }
 
         return 0;
-    }
-
-    private function setPayments(array $payments)
-    {
-        $this->pay = null;
-        $this->loy = null;
-        foreach ($payments as $pay) {
-            if (!$this->pay && $pay->currency !== 'LOY') {
-                $this->pay = $pay;
-            } elseif (!$this->loy && $pay->currency === 'LOY') {
-                $this->loy = $pay;
-            }
-        }
     }
 
     private function calculateTotalApproved($paymentDetails, $loyDetails): float
@@ -318,85 +307,8 @@ class CaptureService
         return IPayStatuses::STATUS_APPROVED;
     }
 
-    /**
-     * @param \Order $order
-     * @param float $totalAmountCaptured
-     *
-     * @return bool
-     *
-     * @throws \Exception
-     */
-    protected function createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $paymentStatus)
+    protected function completeAction(\Order $order): void
     {
-        try {
-            if (!\Validate::isLoadedObject($order)) {
-                throw new \Exception('Order not found.');
-            }
-
-            /** @var \OrderPayment $orderPayments */
-            $orderPayments = \OrderPayment::getByOrderReference($order->reference);
-            if (count($orderPayments) > 0) {
-                $orderPayment = array_shift($orderPayments);
-            } else {
-                // No OrderPayment yet; create it.
-                $orderPayment = new \OrderPayment();
-                $orderPayment->order_reference = $order->reference;
-                $orderPayment->id_currency = $order->id_currency;
-                $orderPayment->payment_method = $order->payment;
-                $orderPayment->transaction_id = $this->paymentRepository->getPayTransaction()->ipay_id ?? null;
-                $orderPayment->date_add = date('Y-m-d H:i:s');
-            }
-
-            $orderPayment->amount = $totalAmountCaptured;
-
-            if (!$orderPayment->save()) {
-                throw new \Exception('Failed to save payment information.');
-            }
-
-            $this->logger->info('Order and payment marked as paid.');
-
-            // Mark the order as paid and generate invoice,
-            // The total_paid_real updated by orderPayment amount classes/order/Order.php:1962 based on $orderPayment->amount
-            if ($order && !$order->hasInvoice()) {
-                $orderStatus = $this->btConfig->getCaptureOrderStatus($totalAmountCaptured, $order->total_paid);
-
-                if ($order->current_state != $orderStatus) {
-                    if ($paymentStatus == IPayStatuses::STATUS_DEPOSITED) {
-                        $this->setOrderState($order, $orderStatus, 'Invoice generated programmatically.');
-                    }
-                }
-
-                if ($order->hasInvoice()) {
-                    return true;
-                } else {
-                    throw new \Exception('Invoice creation failed.');
-                }
-            }
-        } catch (\Exception $e) {
-            $this->logger->error('Failed to mark order as paid: ' . $e->getMessage());
-            throw new \Exception('Error processing order payment status.');
-        }
-
-        return false;
-    }
-
-    /**
-     * Set order state with a message
-     *
-     * @param \Order $order
-     * @param int $stateId
-     * @param string $message
-     *
-     * @throws PrestaShopException
-     */
-    private function setOrderState($order, $stateId, $message)
-    {
-        $history = new \OrderHistory();
-        $history->id_order = $order->id;
-        $history->changeIdOrderState($stateId, $order, true);
-        $history->addWithemail(true, [
-            'order_name' => $order->getUniqReference(),
-            'message' => $message,
-        ]);
+        $this->orderService->syncCapture($order);
     }
 }

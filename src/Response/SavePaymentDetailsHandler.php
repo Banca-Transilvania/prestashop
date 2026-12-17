@@ -26,6 +26,7 @@ use BTiPay\Helper\OrderLock;
 use BTiPay\Helper\SubjectReader;
 use BTiPay\Repository\PaymentRepository;
 use BTiPay\Service\PaymentDetailsService;
+use BTransilvania\Api\Model\IPayStatuses;
 use BTransilvania\Api\Model\Response\GetOrderStatusResponseModel;
 use BTransilvania\Api\Model\Response\ResponseModelInterface;
 
@@ -83,9 +84,13 @@ class SavePaymentDetailsHandler implements HandlerInterface
                 return;
             }
 
+            $this->paymentRepository->setPaymentsByOrderId($order->id);
+            $loyTransaction = null;
             if ($loyId) {
                 $loyTransaction = $this->paymentRepository->prepareLoyaltyPayment($payment, $loyId, $loyDetails);
-                if (!$loyTransaction) {
+                $stored = $this->paymentRepository->getLoyTransaction();
+                $alreadyCaptured = $stored && $stored->ipay_id === $loyId && $stored->status === IPayStatuses::STATUS_DEPOSITED;
+                if (!$loyTransaction && !$alreadyCaptured) {
                     return;
                 }
             }
@@ -94,14 +99,25 @@ class SavePaymentDetailsHandler implements HandlerInterface
             if (!$this->paymentRepository->save($payment)) {
                 throw new CommandException('Payment Transaction can not be saved in database');
             }
-            if ($loyId && !$this->paymentRepository->save($loyTransaction)) {
+            if ($loyTransaction && !$this->paymentRepository->save($loyTransaction)) {
                 throw new CommandException('Loyalty Transaction can not be saved in database');
+            }
+
+            $this->paymentRepository->setPayTransaction($payment);
+            if ($loyTransaction) {
+                $this->paymentRepository->setLoyTransaction($loyTransaction);
             }
 
             $handlingSubject['order'] = $order;
             $handlingSubject['payment'] = $payment;
-            $loyAmount = $loyDetails ? $loyDetails->getTotalAvailableForRefund() : $response->getLoyAmount();
-            $handlingSubject['amountPaid'] = $response->getTotalAvailableForRefund() + $loyAmount;
+            $handlingSubject['amountPaid'] = $this->paymentRepository->getCapturedAmount();
+            if (!$this->paymentRepository->getLoyTransaction()) {
+                $handlingSubject['amountPaid'] += $response->getLoyAmount();
+            }
+            if ($response->getStatus() === IPayStatuses::STATUS_APPROVED
+                && $this->paymentRepository->getOrderPaymentStatus() === IPayStatuses::STATUS_DEPOSITED) {
+                $handlingSubject['paymentStatus'] = IPayStatuses::STATUS_DEPOSITED;
+            }
             $this->orderHandlers->handle($handlingSubject, $response);
         });
     }

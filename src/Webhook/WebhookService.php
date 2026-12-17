@@ -96,23 +96,23 @@ class WebhookService
         $details = null;
         $loyDetails = null;
         if (!$this->hasFailed() && $paymentData->canTransitionTo($paymentStatus)) {
-            if ($paymentStatus === IPayStatuses::STATUS_APPROVED) {
+            if (in_array($paymentStatus, [IPayStatuses::STATUS_APPROVED, IPayStatuses::STATUS_DEPOSITED], true)) {
                 try {
                     $details = $this->paymentDetailsService->get($paymentEngineId);
-                    if ($details->getLoyId()) {
-                        $loyDetails = $this->paymentDetailsService->get($details->getLoyId());
+                    $loyId = $details->getLoyId();
+                    if ($loyId && $loyId !== $paymentEngineId && $paymentData->currency !== 'LOY') {
+                        $loyDetails = $this->paymentDetailsService->get($loyId);
                     }
                 } catch (\Throwable $e) {
+                    if ($paymentStatus === IPayStatuses::STATUS_DEPOSITED) {
+                        throw $e;
+                    }
                     $this->logger->error('Failed to enrich approved payment', [
                         'ipay_id' => $paymentEngineId,
                         'Exception message' => $e->getMessage(),
                     ]);
                 }
-            } elseif (in_array($paymentStatus, [
-                IPayStatuses::STATUS_DEPOSITED,
-                IPayStatuses::STATUS_REFUNDED,
-                IPayStatuses::STATUS_PARTIALLY_REFUNDED,
-            ], true)) {
+            } elseif (in_array($paymentStatus, [IPayStatuses::STATUS_REFUNDED, IPayStatuses::STATUS_PARTIALLY_REFUNDED], true)) {
                 $details = $this->paymentDetailsService->get($paymentEngineId);
             }
         }
@@ -136,7 +136,7 @@ class WebhookService
 
             switch ($paymentStatus) {
                 case IPayStatuses::STATUS_APPROVED:
-                    $this->approve($payment, $details, $loyDetails);
+                    $this->approve($payment, $details);
                     break;
                 case IPayStatuses::STATUS_DEPOSITED:
                     $this->capture($payment, $details);
@@ -149,12 +149,19 @@ class WebhookService
                     $this->refund($payment, $order, $details);
                     break;
             }
+
+            if ($loyDetails) {
+                $loyalty = $this->paymentRepository->prepareLoyaltyPayment($payment, $details->getLoyId(), $loyDetails);
+                if ($loyalty && !$this->paymentRepository->save($loyalty)) {
+                    throw new \Exception('Failed to save loyalty payment.');
+                }
+            }
         });
 
         return true;
     }
 
-    private function approve(BTIPayPayment $paymentData, $details, $loyDetails)
+    private function approve(BTIPayPayment $paymentData, $details)
     {
         $paymentData->status = IPayStatuses::STATUS_APPROVED;
         if ($details && $details->getAmount() > 0) {
@@ -162,15 +169,6 @@ class WebhookService
             $paymentData->currency = $details->getCurrencyCode();
         }
         $this->paymentRepository->save($paymentData);
-
-        if (!$loyDetails) {
-            return;
-        }
-
-        $loyTransaction = $this->paymentRepository->prepareLoyaltyPayment($paymentData, $details->getLoyId(), $loyDetails);
-        if ($loyTransaction) {
-            $this->paymentRepository->save($loyTransaction);
-        }
     }
 
     private function decline(BTIPayPayment $paymentData)
@@ -186,12 +184,15 @@ class WebhookService
     {
         $totalCaptured = $paymentDetails->getTotalDepositedAmount();
 
-        if ($totalCaptured > 0 && $totalCaptured >= (float) $paymentData->capture_amount) {
-            $paymentData->status = IPayStatuses::STATUS_DEPOSITED;
-            $paymentData->capture_amount = $totalCaptured;
+        if ($totalCaptured <= 0 || !$paymentData->canTransitionTo(IPayStatuses::STATUS_DEPOSITED, $totalCaptured)) {
+            return;
         }
 
-        $this->paymentRepository->save($paymentData);
+        $paymentData->status = IPayStatuses::STATUS_DEPOSITED;
+        $paymentData->capture_amount = $totalCaptured;
+        if (!$this->paymentRepository->save($paymentData)) {
+            throw new \Exception('Failed to save captured payment.');
+        }
     }
 
     private function reverse(BTIPayPayment $paymentData)

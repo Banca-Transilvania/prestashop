@@ -25,11 +25,6 @@ if (!defined('_PS_VERSION_') || PHP_SAPI !== 'cli') {
 define('_DB_NAME_', 'fixture');
 define('_DB_PREFIX_', 'ps_');
 
-function pSQL($value)
-{
-    return $value;
-}
-
 class Db
 {
     public static $payments = [];
@@ -41,6 +36,11 @@ class Db
     public static function getInstance()
     {
         return new self();
+    }
+
+    public function escape($value, $htmlOK = false)
+    {
+        return $value;
     }
 
     public function getValue($sql, $cache)
@@ -234,7 +234,10 @@ class OrderPayment
 
     public static function getByOrderReference($reference)
     {
-        return [new self()];
+        $payment = new self();
+        $payment->amount = self::$paid;
+
+        return [$payment];
     }
 
     public function save()

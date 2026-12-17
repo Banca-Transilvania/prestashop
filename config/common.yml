@@ -161,6 +161,7 @@ services:
       - '@btipay.payment_details.service'
       - '@btipay.cancel.command'
       - '@btipay.logger'
+      - '@btipay.order.service'
 
   btipay.cancel.command:
     class: BTiPay\Command\ActionCommand
@@ -183,6 +184,7 @@ services:
       - '@btipay.payment_details.service'
       - '@btipay.capture.command'
       - '@btipay.logger'
+      - '@btipay.order.service'
 
   btipay.capture.command:
     class: BTiPay\Command\ActionCommand

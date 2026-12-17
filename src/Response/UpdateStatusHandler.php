@@ -56,7 +56,7 @@ class UpdateStatusHandler implements HandlerInterface
         $order = $handlingSubject['order'];
         $payment = $handlingSubject['payment'];
         $errorCode = $response->getErrorCode();
-        $status = $response->getStatus();
+        $status = $handlingSubject['paymentStatus'] ?? $response->getStatus();
         $message = $response->getActionCodeDescription();
 
         if ($errorCode != 0) {
@@ -73,9 +73,7 @@ class UpdateStatusHandler implements HandlerInterface
             } else {
                 $orderStatus = $this->mapStatusToOrderState($status);
             }
-            if ($orderStatus !== $order->getCurrentState()) {
-                $this->setOrderState($order, $orderStatus, $message);
-            }
+            $this->setOrderState($order, $orderStatus, $message, $status === IPayStatuses::STATUS_DEPOSITED);
         } catch (\Exception $e) {
             ++$payment->payment_tries;
             $this->paymentRepository->save($payment);
@@ -107,9 +105,11 @@ class UpdateStatusHandler implements HandlerInterface
      *
      * @throws \PrestaShopException
      */
-    private function setOrderState($order, $stateId, $message)
+    private function setOrderState($order, $stateId, $message, bool $capture = false)
     {
-        if (!$this->config->isAwaitingPaymentState($order->getCurrentState())) {
+        $current = (int) $order->getCurrentState();
+        $allowed = $capture ? $this->config->canApplyCapture($current) : $this->config->isAwaitingPaymentState($current);
+        if (!$allowed || $current === $stateId) {
             return;
         }
 

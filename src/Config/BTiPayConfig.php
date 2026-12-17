@@ -164,6 +164,16 @@ class BTiPayConfig
             ?: (int) $this->configuration->get('PS_OS_PAYMENT');
     }
 
+    public function canApplyCapture(int $state): bool
+    {
+        return $this->isAwaitingPaymentState($state) || in_array($state, [
+            $this->getApproveOrderStatus(),
+            (int) $this->configuration->get(self::BTIPAY_STATUS_APPROVED),
+            $this->getPartialCaptureStatus(),
+            (int) $this->configuration->get(self::BTIPAY_STATUS_PARTIAL_CAPTURE),
+        ], true);
+    }
+
     public function getCaptureOrderStatus(float $captured, float $orderTotal): int
     {
         return round($captured * 100) < round($orderTotal * 100)
