@@ -60,16 +60,6 @@ services:
       - '@btipay.pst_map_factory'
       - [ 'BTiPay\Response\RefundPaymentHandler' ]
 
-  btipay.cancel.service:
-    class: BTiPay\Service\CancelService
-    public: true
-    arguments:
-      - '@btipay.config'
-      - '@btipay.payment_repository'
-      - '@btipay.payment_details.service'
-      - '@btipay.cancel.command'
-      - '@btipay.logger'
-
   btipay.cancel.command:
     class: BTiPay\Command\ActionCommand
     public: true
@@ -81,16 +71,6 @@ services:
       - '@btipay.config'
       - '@btipay.common.response.validator'
       - '@btipay.refund.response.handler'
-
-  btipay.capture.service:
-    class: BTiPay\Service\CaptureService
-    public: true
-    arguments:
-      - '@btipay.config'
-      - '@btipay.payment_repository'
-      - '@btipay.payment_details.service'
-      - '@btipay.capture.command'
-      - '@btipay.logger'
 
   btipay.capture.command:
     class: BTiPay\Command\ActionCommand

@@ -35,9 +35,6 @@ class OrderBundleRequestBuilderTest extends TestCase
     protected function setUp(): void
     {
         $this->builder = new OrderBundleRequestBuilder();
-
-        require_once __DIR__ . '/../../../../config/config.inc.php';
-        require_once __DIR__ . '/../../../../init.php';
     }
 
     public function addressProvider()
@@ -74,6 +71,26 @@ class OrderBundleRequestBuilderTest extends TestCase
                     'postAddress' => str_repeat('A', 50),
                     'postAddress2' => str_repeat('A', 10) . ' ' . str_repeat('B', 39),
                     'postAddress3' => str_repeat('B', 21),
+                ],
+            ],
+            'separator_before_diacritic' => [
+                str_repeat('A', 60), str_repeat('B', 38) . 'șului',
+                [
+                    'postAddress' => str_repeat('A', 50),
+                    'postAddress2' => str_repeat('A', 10) . ' ' . str_repeat('B', 38),
+                    'postAddress3' => 'șului',
+                ],
+            ],
+            'diacritic_at_first_boundary' => [
+                str_repeat('A', 49) . 'Țării', 'Ap. 4',
+                ['postAddress' => str_repeat('A', 49), 'postAddress2' => 'Țării Ap. 4'],
+            ],
+            'diacritic_at_final_limit' => [
+                'Bloc 12', str_repeat('B', 99) . 'ă',
+                [
+                    'postAddress' => 'Bloc 12',
+                    'postAddress2' => str_repeat('B', 50),
+                    'postAddress3' => str_repeat('B', 49),
                 ],
             ],
             'empty_address' => ['', '', ['postAddress' => '']],

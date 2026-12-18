@@ -21,6 +21,7 @@
 use BTiPay\Config\Form\GeneralSettingsHelper;
 use BTiPay\Config\Form\PaymentSettingsHelper;
 use BTiPay\Exception\CouldNotInstallModuleException;
+use BTiPay\Helper\OrderLock;
 use BTransilvania\Api\Model\IPayStatuses;
 use PrestaShop\PrestaShop\Core\Domain\Order\Exception\OrderException;
 use PrestaShop\PrestaShop\Core\Payment\PaymentOption;
@@ -49,7 +50,7 @@ class Btipay extends PaymentModule
     {
         $this->name = 'btipay';
         $this->tab = 'payments_gateways';
-        $this->version = '1.1.5';
+        $this->version = '1.1.6';
         $this->author = 'Banca Transilvania';
         $this->need_instance = 1;
 
@@ -482,6 +483,11 @@ class Btipay extends PaymentModule
 
     public function hookActionOrderStatusUpdate($params)
     {
+        // A bank notification already reflects a completed operation.
+        if (OrderLock::isHeld((int) $params['id_order'])) {
+            return;
+        }
+
         /** @var BTiPay\Config\BTiPayConfig $config */
         $config = $this->get('btipay.config');
 

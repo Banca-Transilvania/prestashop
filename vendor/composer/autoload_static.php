@@ -57,6 +57,7 @@ class ComposerStaticInit7a0837b6064a206ddc7b397b8523d32e
         'BTiPay\\Factory\\PSTMapFactory' => __DIR__ . '/../..' . '/src/Factory/PSTMapFactory.php',
         'BTiPay\\Form\\CancelProductFormExtension' => __DIR__ . '/../..' . '/src/Form/CancelProductFormExtension.php',
         'BTiPay\\Helper\\Encrypt' => __DIR__ . '/../..' . '/src/Helper/Encrypt.php',
+        'BTiPay\\Helper\\OrderLock' => __DIR__ . '/../..' . '/src/Helper/OrderLock.php',
         'BTiPay\\Helper\\OrderStateInstaller' => __DIR__ . '/../..' . '/src/Helper/OrderStateInstaller.php',
         'BTiPay\\Helper\\SubjectReader' => __DIR__ . '/../..' . '/src/Helper/SubjectReader.php',
         'BTiPay\\Logger\\LoggerFactory' => __DIR__ . '/../..' . '/src/Logger/LoggerFactory.php',

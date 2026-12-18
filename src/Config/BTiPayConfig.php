@@ -147,18 +147,48 @@ class BTiPayConfig
         return in_array((int) $stateId, [
             $this->getNewOrderStatus(),
             (int) $this->configuration->get(self::BTIPAY_STATUS_AWAITING),
+            (int) $this->configuration->get('PS_OS_OUTOFSTOCK_UNPAID'),
             (int) $this->configuration->get('PS_OS_ERROR'),
         ], true);
     }
 
     public function getApproveOrderStatus()
     {
-        return (int) $this->configuration->get(self::APPROVED_ORDER_STATUS);
+        return (int) $this->configuration->get(self::APPROVED_ORDER_STATUS)
+            ?: (int) $this->configuration->get(self::BTIPAY_STATUS_APPROVED);
     }
 
     public function getPartialCaptureStatus()
     {
-        return (int) $this->configuration->get(self::PARTIAL_CAPTURE_ORDER_STATUS);
+        foreach ([self::PARTIAL_CAPTURE_ORDER_STATUS, self::BTIPAY_STATUS_PARTIAL_CAPTURE] as $key) {
+            $id = (int) $this->configuration->get($key);
+            if ($id > 0) {
+                $state = new \OrderState($id);
+                if (\Validate::isLoadedObject($state) && !$state->deleted && !$state->paid) {
+                    return $id;
+                }
+            }
+        }
+
+        // A paid state would make PrestaShop record the outstanding invoice balance.
+        return 0;
+    }
+
+    public function canApplyCapture(int $state): bool
+    {
+        return $this->isAwaitingPaymentState($state) || in_array($state, [
+            $this->getApproveOrderStatus(),
+            (int) $this->configuration->get(self::BTIPAY_STATUS_APPROVED),
+            $this->getPartialCaptureStatus(),
+            (int) $this->configuration->get(self::BTIPAY_STATUS_PARTIAL_CAPTURE),
+        ], true);
+    }
+
+    public function getCaptureOrderStatus(float $captured, float $orderTotal): int
+    {
+        return round($captured * 100) < round($orderTotal * 100)
+            ? $this->getPartialCaptureStatus()
+            : (int) $this->configuration->get('PS_OS_PAYMENT');
     }
 
     public function isAllCountriesEnabled()

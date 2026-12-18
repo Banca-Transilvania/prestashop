@@ -22,6 +22,16 @@
         <target>Dacă întâmpinați în continuare probleme, vă rugăm să contactați echipa noastră de suport.</target>
         <note>Line: </note>
       </trans-unit>
+      <trans-unit id="655046dc88715cca863c25e67841c558">
+        <source>Payment confirmation pending</source>
+        <target>Confirmarea plății este în așteptare</target>
+        <note>Line: </note>
+      </trans-unit>
+      <trans-unit id="756a58e485b81b48b496dcf06b1febd4">
+        <source>We are checking your payment. Please do not pay again. Check your order status in a few minutes or contact the store.</source>
+        <target>Verificăm plata. Vă rugăm să nu plătiți din nou. Verificați starea comenzii peste câteva minute sau contactați magazinul.</target>
+        <note>Line: </note>
+      </trans-unit>
     </body>
   </file>
 </xliff>

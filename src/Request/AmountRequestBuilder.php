@@ -33,7 +33,7 @@ class AmountRequestBuilder implements BuilderInterface
         $amount = SubjectReader::readAmount($buildSubject);
 
         return [
-            'amount' => $amount * 100,
+            'amount' => (int) round($amount * 100),
         ];
     }
 }

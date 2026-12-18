@@ -23,7 +23,7 @@ namespace BTiPay\Response;
 use BTiPay\Config\BTiPayConfig;
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Exception\CommandException;
-use BTiPay\Helper\SubjectReader;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
 use BTransilvania\Api\Model\Response\GetOrderStatusResponseModel;
@@ -54,29 +54,10 @@ class UpdateStatusHandler implements HandlerInterface
      */
     public function handle(array $handlingSubject, ResponseModelInterface $response): void
     {
-        $iPayId = SubjectReader::readIPayId($handlingSubject);
-
-        /** @var BTIPayPayment $payment */
-        $payment = $this->paymentRepository->findByIPayId($iPayId);
-
-        /** @var \Order $order */
-        $order = $this->paymentRepository->getOrderByPayment($payment);
-
-        if (!$payment || !$order) {
-            throw new CommandException('Payment or Order not found.');
-        }
-
-        $this->updateOrderStatus($response, $order, $payment);
-    }
-
-    /**
-     * @throws \PrestaShopException
-     * @throws CommandException
-     */
-    private function updateOrderStatus($response, $order, $payment): void
-    {
+        $order = $handlingSubject['order'];
+        $payment = $handlingSubject['payment'];
         $errorCode = $response->getErrorCode();
-        $status = $response->getStatus();
+        $status = $handlingSubject['paymentStatus'] ?? $response->getStatus();
         $message = $response->getActionCodeDescription();
 
         if ($errorCode != 0) {
@@ -88,14 +69,12 @@ class UpdateStatusHandler implements HandlerInterface
         try {
             if ($status == IPayStatuses::STATUS_APPROVED) {
                 $orderStatus = $this->config->getApproveOrderStatus();
+            } elseif ($status === IPayStatuses::STATUS_DEPOSITED) {
+                $orderStatus = $this->config->getCaptureOrderStatus($handlingSubject['amountPaid'], $order->total_paid);
             } else {
                 $orderStatus = $this->mapStatusToOrderState($status);
             }
-            if ($orderStatus !== $order->getCurrentState()) {
-                $this->setOrderState($order, $orderStatus, $message);
-            }
-            $payment->status = $status;
-            $this->paymentRepository->save($payment);
+            $this->setOrderState($order, $orderStatus, $message, $status === IPayStatuses::STATUS_DEPOSITED);
         } catch (\Exception $e) {
             ++$payment->payment_tries;
             $this->paymentRepository->save($payment);
@@ -127,16 +106,15 @@ class UpdateStatusHandler implements HandlerInterface
      *
      * @throws \PrestaShopException
      */
-    private function setOrderState($order, $stateId, $message)
+    private function setOrderState($order, $stateId, $message, bool $capture = false)
     {
-        if (!$this->config->isAwaitingPaymentState($order->getCurrentState())) {
+        $current = (int) $order->getCurrentState();
+        $allowed = $capture ? $this->config->canApplyCapture($current) : $this->config->isAwaitingPaymentState($current);
+        if (!$stateId || !$allowed || $current === $stateId) {
             return;
         }
 
-        $history = new \OrderHistory();
-        $history->id_order = $order->id;
-        $history->changeIdOrderState($stateId, $order, true);
-        $history->addWithemail(true, [
+        OrderLock::changeState($order, $stateId, [
             'order_name' => $order->getUniqReference(),
             'message' => $message,
         ]);
@@ -145,7 +123,6 @@ class UpdateStatusHandler implements HandlerInterface
     private function mapStatusToOrderState($status): int
     {
         $statusMap = [
-            IPayStatuses::STATUS_DEPOSITED => (int) \Configuration::get('PS_OS_PAYMENT'),
             IPayStatuses::STATUS_REVERSED => (int) \Configuration::get('PS_OS_CANCELED'),
             IPayStatuses::STATUS_REFUNDED => (int) \Configuration::get('PS_OS_REFUND'),
             IPayStatuses::STATUS_DECLINED => (int) \Configuration::get('PS_OS_ERROR'),

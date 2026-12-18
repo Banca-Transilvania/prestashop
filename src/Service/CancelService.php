@@ -22,6 +22,7 @@ namespace BTiPay\Service;
 
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Entity\BTIPayRefund;
+use BTiPay\Helper\OrderLock;
 use BTransilvania\Api\Model\IPayStatuses;
 
 if (!defined('_PS_VERSION_')) {
@@ -46,15 +47,7 @@ class CancelService extends CaptureService
         return IPayStatuses::STATUS_APPROVED;
     }
 
-    /**
-     * @param \Order $order
-     * @param float $totalAmountCaptured
-     *
-     * @return bool
-     *
-     * @throws \Exception
-     */
-    protected function createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $paymentStatus)
+    protected function completeAction(\Order $order): void
     {
         try {
             if (!\Validate::isLoadedObject($order)) {
@@ -62,10 +55,9 @@ class CancelService extends CaptureService
             }
 
             if ($order && !$order->hasInvoice()) {
-                $paymentAcceptedStatusId = $this->getOrderStatusForEntireAmount(); // Set the order status to "Payment accepted"
-                if ($order->current_state != $paymentAcceptedStatusId) {
-                    $order->setCurrentState($paymentAcceptedStatusId);
-                    $order->update();
+                $canceledStatusId = $this->getOrderStatusForEntireAmount();
+                if ($order->current_state != $canceledStatusId) {
+                    OrderLock::changeState($order, $canceledStatusId);
 
                     $msg = new \Message();
                     $msg->message = 'Cancel Order programmatically.';
@@ -73,15 +65,11 @@ class CancelService extends CaptureService
                     $msg->private = 1;
                     $msg->add();
                 }
-
-                return true;
             }
         } catch (\Exception $e) {
             $this->logger->error('Failed to mark order as paid: ' . $e->getMessage());
             throw new \Exception('Error processing order payment status.');
         }
-
-        return false;
     }
 
     /**

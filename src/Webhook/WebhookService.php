@@ -93,83 +93,82 @@ class WebhookService
             throw new \Exception('Cannot find order');
         }
 
-        if ($paymentStatus === IPayStatuses::STATUS_APPROVED && !$this->hasFailed()) {
-            $this->approve($paymentData);
+        $details = null;
+        $loyDetails = null;
+        if (!$this->hasFailed() && $paymentData->canTransitionTo($paymentStatus)) {
+            if (in_array($paymentStatus, [IPayStatuses::STATUS_APPROVED, IPayStatuses::STATUS_DEPOSITED], true)) {
+                try {
+                    $details = $this->paymentDetailsService->get($paymentEngineId);
+                    $loyId = $details->getLoyId();
+                    if ($loyId && $loyId !== $paymentEngineId && $paymentData->currency !== 'LOY') {
+                        $loyDetails = $this->paymentDetailsService->get($loyId);
+                    }
+                } catch (\Throwable $e) {
+                    if ($paymentStatus === IPayStatuses::STATUS_DEPOSITED) {
+                        throw $e;
+                    }
+                    $this->logger->error('Failed to enrich approved payment', [
+                        'ipay_id' => $paymentEngineId,
+                        'Exception message' => $e->getMessage(),
+                    ]);
+                }
+            } elseif (in_array($paymentStatus, [IPayStatuses::STATUS_REFUNDED, IPayStatuses::STATUS_PARTIALLY_REFUNDED], true)) {
+                $details = $this->paymentDetailsService->get($paymentEngineId);
+            }
         }
 
-        if ($paymentStatus === IPayStatuses::STATUS_DECLINED) {
-            $this->decline($paymentData);
-        }
+        $this->orderService->updateOrderStatus($orderId, function (\Order $order) use ($paymentStatus, $details, $loyDetails) {
+            $payment = $this->getPaymentData();
+            if (!$payment || (int) $payment->order_id !== (int) $order->id) {
+                throw new \Exception('Payment or order not found.');
+            }
+            if (!$payment->canTransitionTo($paymentStatus)) {
+                return;
+            }
+            if ($paymentStatus === IPayStatuses::STATUS_DECLINED) {
+                $this->decline($payment);
 
-        if ($paymentStatus === IPayStatuses::STATUS_DEPOSITED && !$this->hasFailed()) {
-            $this->capture($paymentData);
-        }
+                return;
+            }
+            if ($this->hasFailed()) {
+                return;
+            }
 
-        if ($paymentStatus === IPayStatuses::STATUS_REVERSED && !$this->hasFailed()) {
-            $this->reverse($paymentData);
-        }
+            switch ($paymentStatus) {
+                case IPayStatuses::STATUS_APPROVED:
+                    $this->approve($payment, $details);
+                    break;
+                case IPayStatuses::STATUS_DEPOSITED:
+                    $this->capture($payment, $details);
+                    break;
+                case IPayStatuses::STATUS_REVERSED:
+                    $this->reverse($payment);
+                    break;
+                case IPayStatuses::STATUS_REFUNDED:
+                case IPayStatuses::STATUS_PARTIALLY_REFUNDED:
+                    $this->refund($payment, $order, $details);
+                    break;
+            }
 
-        if (($paymentStatus === IPayStatuses::STATUS_REFUNDED || $paymentStatus === IPayStatuses::STATUS_PARTIALLY_REFUNDED)
-            && !$this->hasFailed()) {
-            $this->refund($paymentData, $orderId);
-        }
-
-        $this->orderService->updateOrderStatus($orderId);
+            if ($loyDetails) {
+                $loyalty = $this->paymentRepository->prepareLoyaltyPayment($payment, $details->getLoyId(), $loyDetails);
+                if ($loyalty && !$this->paymentRepository->save($loyalty)) {
+                    throw new \Exception('Failed to save loyalty payment.');
+                }
+            }
+        });
 
         return true;
     }
 
-    private function approve(BTIPayPayment $paymentData)
+    private function approve(BTIPayPayment $paymentData, $details)
     {
-        if (in_array($paymentData->status, [
-            IPayStatuses::STATUS_DEPOSITED,
-            IPayStatuses::STATUS_REVERSED,
-            IPayStatuses::STATUS_PARTIALLY_REFUNDED,
-            IPayStatuses::STATUS_REFUNDED,
-        ], true)) {
-            return;
-        }
         $paymentData->status = IPayStatuses::STATUS_APPROVED;
+        if ($details && $details->getAmount() > 0) {
+            $paymentData->amount = $details->getAmount();
+            $paymentData->currency = $details->getCurrencyCode();
+        }
         $this->paymentRepository->save($paymentData);
-
-        try {
-            $paymentDetails = $this->paymentDetailsService->get($paymentData->ipay_id);
-
-            $amount = $paymentDetails->getAmount();
-            if ($amount > 0) {
-                $paymentData->amount = $amount;
-                $paymentData->currency = $paymentDetails->getCurrencyCode();
-                $this->paymentRepository->save($paymentData);
-            }
-
-            $this->approveLoyalty($paymentData, $paymentDetails);
-        } catch (\Throwable $e) {
-            $this->logger->error('Failed to enrich approved payment', [
-                'ipay_id' => $paymentData->ipay_id,
-                'Exception message' => $e->getMessage(),
-            ]);
-        }
-    }
-
-    private function approveLoyalty(BTIPayPayment $paymentData, $paymentDetails)
-    {
-        $loyId = $paymentDetails->getLoyId();
-        if (!$loyId) {
-            return;
-        }
-
-        $loyDetails = $this->paymentDetailsService->get($loyId);
-
-        $loyTransaction = $this->paymentRepository->findByIPayId($loyId);
-        if (!$loyTransaction) {
-            $loyTransaction = new BTIPayPayment();
-            $loyTransaction->order_id = $paymentData->order_id;
-            $loyTransaction->payment_tries = 0;
-        }
-
-        $this->paymentRepository->updatePaymentFromResponse($loyTransaction, $loyDetails, $loyId, $paymentData->ipay_id);
-
-        $this->paymentRepository->save($loyTransaction);
     }
 
     private function decline(BTIPayPayment $paymentData)
@@ -181,18 +180,19 @@ class WebhookService
         $this->paymentRepository->save($paymentData);
     }
 
-    private function capture(BTIPayPayment $paymentData)
+    private function capture(BTIPayPayment $paymentData, $paymentDetails)
     {
-        $paymentDetails = $this->paymentDetailsService->get($paymentData->ipay_id);
-
         $totalCaptured = $paymentDetails->getTotalDepositedAmount();
 
-        if ($totalCaptured > 0) {
-            $paymentData->status = IPayStatuses::STATUS_DEPOSITED;
-            $paymentData->capture_amount = $totalCaptured;
+        if ($totalCaptured <= 0 || !$paymentData->canTransitionTo(IPayStatuses::STATUS_DEPOSITED, $totalCaptured)) {
+            return;
         }
 
-        $this->paymentRepository->save($paymentData);
+        $paymentData->status = IPayStatuses::STATUS_DEPOSITED;
+        $paymentData->capture_amount = $totalCaptured;
+        if (!$this->paymentRepository->save($paymentData)) {
+            throw new \Exception('Failed to save captured payment.');
+        }
     }
 
     private function reverse(BTIPayPayment $paymentData)
@@ -207,25 +207,15 @@ class WebhookService
         $this->paymentRepository->save($paymentData);
     }
 
-    private function refund(BTIPayPayment $paymentData, $orderId)
+    private function refund(BTIPayPayment $paymentData, \Order $order, $paymentDetails)
     {
-        $paymentDetails = $this->paymentDetailsService->get($paymentData->ipay_id);
-
         $totalRefunded = $paymentDetails->getTotalRefunded();
         $status = $paymentDetails->getStatus();
 
-        if ($totalRefunded > 0) {
+        if ($totalRefunded > 0 && $totalRefunded >= (float) $paymentData->refund_amount
+            && $paymentData->canTransitionTo($status)) {
             $paymentData->status = $status;
             $paymentData->refund_amount = $totalRefunded;
-
-            $order = null;
-            if (is_scalar($orderId)) {
-                $order = new \Order($orderId);
-            }
-
-            if (!\Validate::isLoadedObject($order)) {
-                throw new \Exception('Order not found.');
-            }
 
             $alreadyRefundedAmount = $this->refundRepository->getTotalRefundedAmountByIpayId($paymentData->ipay_id);
             $refundAmount = $totalRefunded - $alreadyRefundedAmount;

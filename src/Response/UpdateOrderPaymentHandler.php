@@ -21,7 +21,6 @@
 namespace BTiPay\Response;
 
 use BTiPay\Helper\SubjectReader;
-use BTiPay\Service\PaymentDetailsService;
 use BTransilvania\Api\Model\Response\GetOrderStatusResponseModel;
 use BTransilvania\Api\Model\Response\ResponseModelInterface;
 
@@ -31,13 +30,6 @@ if (!defined('_PS_VERSION_')) {
 
 class UpdateOrderPaymentHandler implements HandlerInterface
 {
-    private PaymentDetailsService $paymentDetailsService;
-
-    public function __construct(PaymentDetailsService $paymentDetailsService)
-    {
-        $this->paymentDetailsService = $paymentDetailsService;
-    }
-
     /**
      * @param array $handlingSubject
      * @param GetOrderStatusResponseModel $response
@@ -49,41 +41,23 @@ class UpdateOrderPaymentHandler implements HandlerInterface
     public function handle(array $handlingSubject, ResponseModelInterface $response): void
     {
         $iPayId = SubjectReader::readIPayId($handlingSubject);
-        $orderId = explode('-', (string) $response->orderNumber);
-        $orderId = $orderId[0];
-
-        $loyAmount = $response->getLoyAmount();
-        $loyId = $response->getLoyId();
-
-        if ($loyId) {
-            $loyDetails = $this->paymentDetailsService->get($loyId);
-            $loyAmount = $loyDetails->getTotalAvailableForRefund();
-        }
-
-        $amountPaid = $response->getTotalAvailableForRefund() + $loyAmount;
-
         $data = [
             'transaction_id' => $iPayId,
-            'amount' => $amountPaid,
+            'amount' => $handlingSubject['amountPaid'],
             'payment_method' => 'BT iPay',
         ];
 
         $cardInfo = $response->getCardAuthInfo();
         $data['card_number'] = $cardInfo['pan'] ?? null;
-        $data['card_brand'] = $cardInfo['card_brand'] ?? $this->getCardTypeByPan($cardInfo['pan']);
+        $data['card_brand'] = $cardInfo['card_brand'] ?? $this->getCardTypeByPan($cardInfo['pan'] ?? null);
         $data['card_expiration'] = $cardInfo['expiration'] ?? null;
         $data['card_holder'] = $cardInfo['cardholderName'] ?? null;
 
-        $this->updateOrderPayment($orderId, $data);
+        $this->updateOrderPayment($handlingSubject['order'], $data);
     }
 
-    public function updateOrderPayment($orderId, $data)
+    private function updateOrderPayment(\Order $order, $data)
     {
-        $order = new \Order((int) $orderId);
-        if (!\Validate::isLoadedObject($order)) {
-            throw new \Exception('Order not found.');
-        }
-
         $orderPayments = \OrderPayment::getByOrderReference($order->reference);
         if (count($orderPayments) > 0) {
             $orderPayment = array_shift($orderPayments); // Assuming we update the first payment

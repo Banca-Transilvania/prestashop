@@ -18,6 +18,7 @@
  * @license   https://opensource.org/licenses/AFL-3.0 Academic Free License version 3.0
  */
 
+use BTiPay\Exception\CouldNotHandleLocking;
 use BTiPay\Webhook\BTPayJwt;
 
 if (!defined('_PS_VERSION_')) {
@@ -57,6 +58,9 @@ class BtipayWebhookModuleFrontController extends ModuleFrontControllerCore
             $webhookService->executeWebhook($payload);
             $logger->info(sprintf('%s - Controller action ended', self::FILE_NAME));
             $this->ajaxRender($this->createJsonResponse(['success' => true], 200));
+        } catch (CouldNotHandleLocking $exception) {
+            header('Retry-After: 10');
+            $this->ajaxRender($this->createJsonResponse(['error' => 'Order update pending'], 503));
         } catch (Throwable $exception) {
             $logger->error('Failed to handle webhook', [
                 'Exception message' => $exception->getMessage(),
