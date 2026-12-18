@@ -147,6 +147,7 @@ class BTiPayConfig
         return in_array((int) $stateId, [
             $this->getNewOrderStatus(),
             (int) $this->configuration->get(self::BTIPAY_STATUS_AWAITING),
+            (int) $this->configuration->get('PS_OS_OUTOFSTOCK_UNPAID'),
             (int) $this->configuration->get('PS_OS_ERROR'),
         ], true);
     }

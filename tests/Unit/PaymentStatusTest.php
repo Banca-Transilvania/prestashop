@@ -67,6 +67,7 @@ final class PaymentStatusTest extends TestCase
         \OrderPayment::$paid = 0;
         \Configuration::$values = [
             'BTIPAY_ENABLED' => 1, 'PS_OS_PAYMENT' => 2, 'PS_OS_ERROR' => 8, 'PS_OS_CANCELED' => 6,
+            'PS_OS_OUTOFSTOCK_UNPAID' => 42, 'PS_OS_OUTOFSTOCK_PAID' => 43,
             'BTIPAY_STATUS_AWAITING' => 14, 'BTIPAY_STATUS_APPROVED' => 15, 'BTIPAY_STATUS_PARTIAL_CAPTURE' => 17,
         ];
         $this->services = new ContainerBuilder();
@@ -470,6 +471,71 @@ final class PaymentStatusTest extends TestCase
         $handler->handle($subject, $this->response('DEPOSITED', 8000));
         self::assertEquals(100, \OrderPayment::$paid);
         self::assertSame([2], \Order::$history);
+    }
+
+    /** @dataProvider backorderCallbackCases */
+    public function testBackorderCallbacks(int $initial, string $status, int $amount, array $history): void
+    {
+        \Order::$state = $initial;
+        \Db::$payments['card']['status'] = 'PENDING';
+        $details = $this->response($status, $amount * 100);
+        $this->client->method('getPaymentDetails')->willReturn($details);
+        $webhook = (object) ['operation' => strtolower($status), 'status' => 1, 'mdOrder' => 'card'];
+
+        $this->services->get('btipay.webhook.service')->executeWebhook($webhook);
+        self::assertSame($history, \Order::$history);
+        self::assertEquals($amount, \OrderPayment::$paid);
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $details);
+        self::assertSame($history, \Order::$history);
+        self::assertEquals($amount, \OrderPayment::$paid);
+    }
+
+    public function backorderCallbackCases(): array
+    {
+        return [
+            'unpaid backorder approved' => [42, 'APPROVED', 0, [15]],
+            'unpaid backorder partially captured' => [42, 'DEPOSITED', 40, [17]],
+            'unpaid backorder fully captured' => [42, 'DEPOSITED', 100, [2]],
+            'paid backorder stays paid' => [43, 'DEPOSITED', 100, []],
+            'merchant status survives approval' => [55, 'APPROVED', 0, []],
+            'merchant status survives capture' => [55, 'DEPOSITED', 100, []],
+        ];
+    }
+
+    public function testReturnBeforeWebhookCompletesUnpaidBackorderOnce(): void
+    {
+        \Order::$state = 42;
+        \Db::$payments['card']['status'] = 'PENDING';
+        $deposit = $this->response('DEPOSITED', 10000);
+        $this->client->method('getPaymentDetails')->willReturn($deposit);
+        $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $deposit);
+        self::assertSame([2], \Order::$history);
+        $this->depositWebhook();
+        self::assertSame([2], \Order::$history);
+        self::assertEquals(100, \OrderPayment::$paid);
+    }
+
+    /** @dataProvider backorderAdminCases */
+    public function testAdminCaptureRespectsOrderState(int $initial, int $amount, array $history): void
+    {
+        \Order::$state = $initial;
+        $this->client->method('getPaymentDetails')->willReturn($this->response('APPROVED'));
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::once())->method('execute')->willReturn($this->response('DEPOSITED', $amount * 100));
+        $this->services->set('btipay.capture.command', $command);
+        $this->services->get('btipay.capture.service')->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', $amount);
+
+        self::assertEquals($amount, \OrderPayment::$paid);
+        self::assertSame($history, \Order::$history);
+    }
+
+    public function backorderAdminCases(): array
+    {
+        return [
+            'unpaid backorder partial capture' => [42, 40, [17]],
+            'unpaid backorder full capture' => [42, 100, [2]],
+            'merchant status survives capture' => [55, 100, []],
+        ];
     }
 
     public function testDepositDoesNotReopenShippedOrder(): void
