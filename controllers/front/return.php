@@ -21,6 +21,7 @@ if (!defined('_PS_VERSION_')) {
     exit;
 }
 
+use BTiPay\Exception\CouldNotHandleLocking;
 use BTiPay\Facade\Context as BTContext;
 use BTransilvania\Api\Model\Response\GetOrderStatusResponseModel;
 
@@ -75,6 +76,8 @@ class BtipayReturnModuleFrontController extends ModuleFrontController
             } else {
                 $this->handleError($response->getCustomerError() ?: 'Payment failed!', $orderId, $secureKey);
             }
+        } catch (CouldNotHandleLocking $e) {
+            $this->setTemplate('module:btipay/views/templates/front/pending.tpl');
         } catch (Exception $e) {
             $this->handleError($e->getMessage(), $orderId, $secureKey);
         }

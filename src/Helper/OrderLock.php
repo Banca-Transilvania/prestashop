@@ -33,6 +33,12 @@ if (!defined('_PS_VERSION_')) {
 class OrderLock
 {
     private const TIMEOUT_SECONDS = 5;
+    private static array $pendingEmails = [];
+
+    public static function isHeld(int $orderId): bool
+    {
+        return isset(self::$pendingEmails[$orderId]);
+    }
 
     /**
      * @param callable $callback receives the order as it is now in the database
@@ -41,6 +47,10 @@ class OrderLock
      */
     public static function run(int $orderId, callable $callback)
     {
+        if (self::isHeld($orderId)) {
+            return $callback(self::loadOrder($orderId));
+        }
+
         $cause = null;
         try {
             $db = \Db::getInstance();
@@ -66,11 +76,42 @@ class OrderLock
             throw new CouldNotHandleLocking('Order update pending. Check the bank status before repeating the operation.', 0, $cause);
         }
 
+        self::$pendingEmails[$orderId] = [];
         try {
-            return $callback(self::loadOrder($orderId));
+            $value = $callback(self::loadOrder($orderId));
         } finally {
+            $emails = self::$pendingEmails[$orderId];
+            unset(self::$pendingEmails[$orderId]);
             $db->getValue('SELECT RELEASE_LOCK(' . $name . ')', false);
         }
+
+        foreach ($emails as [$history, $order, $vars]) {
+            try {
+                $history->sendEmail($order, $vars);
+            } catch (\Throwable $e) {
+                error_log('BT iPay could not send status email for order ' . $orderId);
+            }
+        }
+
+        return $value;
+    }
+
+    /** Persist history with the order, then send its status email after releasing the lock. */
+    public static function changeState(\Order $order, int $stateId, $vars = false, bool $reusePayment = true): void
+    {
+        $history = new \OrderHistory();
+        $history->id_order = $order->id;
+        $history->changeIdOrderState($stateId, $order, $reusePayment);
+        if (!self::isHeld($order->id)) {
+            $history->addWithemail(true, $vars);
+
+            return;
+        }
+        if (!$history->add()) {
+            throw new \Exception('Failed to save order history.');
+        }
+        \Order::cleanHistoryCache();
+        self::$pendingEmails[$order->id][] = [$history, $order, $vars];
     }
 
     /**

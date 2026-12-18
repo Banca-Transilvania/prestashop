@@ -26,6 +26,7 @@ use BTiPay\Command\CommandInterface;
 use BTiPay\Exception\CouldNotHandleLocking;
 use BTiPay\Helper\OrderLock;
 use BTiPay\Request\AmountRequestBuilder;
+use BTiPay\Request\OrderBundleRequestBuilder;
 use BTransilvania\Api\Model\Response\GetOrderStatusResponseModel;
 use Monolog\Handler\NullHandler;
 use Monolog\Logger;
@@ -63,6 +64,8 @@ final class PaymentStatusTest extends TestCase
             'status' => 'APPROVED', 'amount' => 100, 'capture_amount' => 0,
         ]];
         \Order::$history = [];
+        \Order::$onStatusUpdate = null;
+        \OrderHistory::$events = [];
         \Order::$state = 15;
         \OrderPayment::$paid = 0;
         \Configuration::$values = [
@@ -90,6 +93,15 @@ final class PaymentStatusTest extends TestCase
         ]);
 
         return $response;
+    }
+
+    public function testCityKeepsOnlyCompleteCharactersWithinFortyBytes(): void
+    {
+        $request = (new OrderBundleRequestBuilder())->build(['orderId' => 7]);
+        $details = $request['orderBundle']['customerDetails'];
+        self::assertSame(str_repeat('a', 39), $details['deliveryInfo']['city']);
+        self::assertSame(str_repeat('a', 38) . 'ș', $details['billingInfo']['city']);
+        self::assertNotFalse(json_encode($request));
     }
 
     public function testAmountIsRoundedToWholeBani(): void
@@ -142,13 +154,45 @@ final class PaymentStatusTest extends TestCase
         );
 
         self::assertSame([18], \Order::$history);
+        self::assertSame([['history', true], ['email', false]], \OrderHistory::$events);
         self::assertEquals(40, \OrderPayment::$paid);
     }
 
-    public function testCaptureUsesPaymentStateIfBothPartialSettingsAreMissing(): void
+    /** @dataProvider unsafePartialStates */
+    public function testPartialCaptureNeverMarksTheInvoicePaid(int $custom, int $installed, array $expected): void
+    {
+        \Configuration::$values['BTIPAY_PARTIAL_CAPTURE_ORDER_STATUS'] = $custom;
+        \Configuration::$values['BTIPAY_STATUS_PARTIAL_CAPTURE'] = $installed;
+        $this->client->method('getPaymentDetails')->willReturnOnConsecutiveCalls(
+            $this->response('DEPOSITED', 4000), $this->response('DEPOSITED', 10000)
+        );
+        $this->depositWebhook();
+        self::assertSame($expected, \Order::$history);
+        self::assertEquals(40, \OrderPayment::$paid);
+        $this->depositWebhook();
+        self::assertSame(array_merge($expected, [2]), \Order::$history);
+        self::assertEquals(100, \OrderPayment::$paid);
+    }
+
+    public function unsafePartialStates(): array
+    {
+        return [
+            'payment accepted' => [2, 17, [17]],
+            'custom paid' => [43, 17, [17]],
+            'missing merchant state' => [999, 17, [17]],
+            'both missing' => [0, 0, []],
+            'both paid' => [43, 2, []],
+        ];
+    }
+
+    public function testPartialReturnPreservesStateWhenNoUnpaidStateExists(): void
     {
         unset(\Configuration::$values['BTIPAY_STATUS_PARTIAL_CAPTURE']);
-        self::assertSame(2, $this->services->get('btipay.config')->getCaptureOrderStatus(40, 100));
+        $this->services->get('btipay.payment_details.handler')->handle(
+            ['ipayId' => 'card', 'saveCard' => false], $this->response('DEPOSITED', 4000)
+        );
+        self::assertSame([], \Order::$history);
+        self::assertEquals(40, \OrderPayment::$paid);
     }
 
     public function testReturnPreservesCaptureCompletedWhileWaitingForLock(): void
@@ -233,6 +277,82 @@ final class PaymentStatusTest extends TestCase
         self::assertSame([], \Order::$history);
     }
 
+    /** @dataProvider adminRecoveryCases */
+    public function testAdminRetryRepairsTheOrderWithoutRepeatingTheBankAction(
+        string $action, string $status, int $approved, int $amount, int $expectedState
+    ): void {
+        $after = $this->response($status, $action === 'capture' ? $amount * 100 : 0);
+        $after->paymentAmountInfo->approvedAmount = $approved;
+        $this->client->method('getPaymentDetails')->willReturnOnConsecutiveCalls($this->response('APPROVED'), $after);
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::once())->method('execute')->willReturn($after);
+        $this->services->set("btipay.$action.command", $command);
+        $service = $this->services->get("btipay.$action.service");
+        \Db::$timeouts = 2;
+        try {
+            $service->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', $amount);
+            self::fail('Expected both local lock attempts to time out.');
+        } catch (CouldNotHandleLocking $e) {
+            self::assertSame('APPROVED', \Db::$payments['card']['status']);
+        }
+
+        $service->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', $amount);
+        self::assertSame($status, \Db::$payments['card']['status']);
+        self::assertEquals($amount, \Db::$payments['card'][$action . '_amount']);
+        self::assertEquals($action === 'capture' ? $amount : 0, \OrderPayment::$paid);
+        self::assertSame([$expectedState], \Order::$history);
+        self::assertSame([['history', true], ['email', false]], \OrderHistory::$events);
+    }
+
+    public function adminRecoveryCases(): array
+    {
+        return [
+            'no remaining approval' => ['capture', 'DEPOSITED', 0, 100, 2],
+            'retained approval' => ['capture', 'DEPOSITED', 10000, 100, 2],
+            'partial deposit' => ['capture', 'DEPOSITED', 6000, 40, 17],
+            'cancellation' => ['cancel', 'REVERSED', 0, 100, 6],
+        ];
+    }
+
+    /** @dataProvider completedCaptureDetails */
+    public function testAlreadyCapturedCardCannotBeCapturedAgain(string $status, int $deposited): void
+    {
+        \Db::$payments['card']['status'] = 'DEPOSITED';
+        \Db::$payments['card']['capture_amount'] = 100;
+        $this->client->method('getPaymentDetails')->willReturn($this->response($status, $deposited));
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::never())->method('execute');
+        $this->services->set('btipay.capture.command', $command);
+        $this->services->get('btipay.capture.service')->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', 100);
+        self::assertEquals(100, \OrderPayment::$paid);
+    }
+
+    public function completedCaptureDetails(): array
+    {
+        return [
+            'retained approval' => ['DEPOSITED', 10000],
+            'stale deposit' => ['DEPOSITED', 4000],
+            'stale approval' => ['APPROVED', 0],
+        ];
+    }
+
+    public function testAdminRepairsBothDepositsAfterTheCardLockTimesOut(): void
+    {
+        \Db::$payments['card']['amount'] = 60;
+        \Db::$payments['points'] = [
+            'id' => 2, 'order_id' => 7, 'ipay_id' => 'points', 'currency' => 'LOY',
+            'status' => 'DEPOSITED', 'amount' => 40, 'capture_amount' => 40,
+        ];
+        [$card, $points] = $this->splitDetails('DEPOSITED', 4000);
+        $this->client->method('getPaymentDetails')->willReturnOnConsecutiveCalls($card, $points);
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::never())->method('execute');
+        $this->services->set('btipay.capture.command', $command);
+        $this->services->get('btipay.capture.service')->execute(['order' => new \Order(7)], 'btipay_api_payment_handle', 100);
+        self::assertEquals(100, \OrderPayment::$paid);
+        self::assertSame([2], \Order::$history);
+    }
+
     public function testAdminRetriesOnlyTheLocalLockAfterBankSuccess(): void
     {
         \Db::$timeouts = 1;
@@ -247,6 +367,26 @@ final class PaymentStatusTest extends TestCase
 
         self::assertSame([6], \Order::$history);
         self::assertSame('REVERSED', \Db::$payments['card']['status']);
+    }
+
+    public function testBusyReturnShowsPendingWithoutAnErrorOrPaymentRetry(): void
+    {
+        require_once __DIR__ . '/../../controllers/front/return.php';
+        $controller = new \BtipayReturnModuleFrontController();
+        $controller->services = $this->services;
+        $controller->module = (object) ['active' => true, 'name' => 'btipay'];
+        $controller->context = (object) ['customer' => (object) ['id' => 1], 'smarty' => $controller, 'link' => $controller];
+        $command = $this->createMock(CommandInterface::class);
+        $command->expects(self::once())->method('execute')->willReturnCallback(function ($subject) {
+            $this->services->get('btipay.payment_details.handler')->handle($subject, $this->response('DEPOSITED', 10000));
+        });
+        $this->services->set('btipay.payment_details.command', $command);
+        \Db::$timeouts = 2;
+        $controller->postProcess();
+
+        self::assertSame('module:btipay/views/templates/front/pending.tpl', $controller->template);
+        self::assertArrayNotHasKey('errors', $controller->assigned);
+        self::assertArrayNotHasKey('payment_link', $controller->assigned);
     }
 
     public function testReturnDoesNotPersistAnythingWhenLockFails(): void
@@ -341,6 +481,7 @@ final class PaymentStatusTest extends TestCase
             });
         } catch (\LogicException $e) {
             self::assertFalse(\Db::$locked);
+            self::assertFalse(OrderLock::isHeld(7));
         }
     }
 
@@ -546,6 +687,41 @@ final class PaymentStatusTest extends TestCase
         $this->depositWebhook();
         $this->services->get('btipay.payment_details.handler')->handle(['ipayId' => 'card', 'saveCard' => false], $deposit);
         self::assertSame([], \Order::$history);
+    }
+
+    public function testRefundWebhookDoesNotTriggerAnotherRefundButMerchantChangesStillDo(): void
+    {
+        require_once __DIR__ . '/../../btipay.php';
+        $module = (new \ReflectionClass(\Btipay::class))->newInstanceWithoutConstructor();
+        $module->services = $this->services;
+        \Order::$onStatusUpdate = [$module, 'hookActionOrderStatusUpdate'];
+        \Configuration::$values['PS_OS_REFUND'] = 7;
+        \Configuration::$values['BTIPAY_REFUND_ON_STATUS_CHANGE'] = 1;
+        \Order::$state = 2;
+        \OrderPayment::$paid = 100;
+        \Db::$payments['card']['status'] = 'DEPOSITED';
+        \Db::$payments['card']['capture_amount'] = 100;
+        $details = $this->response('REFUNDED');
+        $details->paymentAmountInfo->refundedAmount = 10000;
+        $this->client->expects(self::once())->method('getPaymentDetails')->willReturnCallback(function () use ($details) {
+            self::assertFalse(\Db::$locked);
+
+            return $details;
+        });
+        $refund = $this->createMock(\BTiPay\Service\RefundService::class);
+        $refundCalls = [];
+        $refund->method('customRefund')->willReturnCallback(function () use (&$refundCalls) {
+            $refundCalls[] = \Db::$locked;
+        });
+        $this->services->set('btipay.refund.service', $refund);
+        $this->services->get('btipay.webhook.service')->executeWebhook((object) [
+            'operation' => 'refunded', 'status' => 1, 'mdOrder' => 'card',
+        ]);
+        self::assertSame([7], \Order::$history);
+        self::assertSame([], $refundCalls);
+        self::assertSame([['history', true], ['email', false]], \OrderHistory::$events);
+        $module->hookActionOrderStatusUpdate(['id_order' => 7, 'newOrderStatus' => (object) ['id' => 7]]);
+        self::assertSame([false], $refundCalls);
     }
 
     public function testWebhookLockExceptionRequestsRetryWithoutUpdatingPayment(): void

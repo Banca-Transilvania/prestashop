@@ -160,9 +160,18 @@ class BTiPayConfig
 
     public function getPartialCaptureStatus()
     {
-        return (int) $this->configuration->get(self::PARTIAL_CAPTURE_ORDER_STATUS)
-            ?: (int) $this->configuration->get(self::BTIPAY_STATUS_PARTIAL_CAPTURE)
-            ?: (int) $this->configuration->get('PS_OS_PAYMENT');
+        foreach ([self::PARTIAL_CAPTURE_ORDER_STATUS, self::BTIPAY_STATUS_PARTIAL_CAPTURE] as $key) {
+            $id = (int) $this->configuration->get($key);
+            if ($id > 0) {
+                $state = new \OrderState($id);
+                if (\Validate::isLoadedObject($state) && !$state->deleted && !$state->paid) {
+                    return $id;
+                }
+            }
+        }
+
+        // A paid state would make PrestaShop record the outstanding invoice balance.
+        return 0;
     }
 
     public function canApplyCapture(int $state): bool

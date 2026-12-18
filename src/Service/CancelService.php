@@ -22,6 +22,7 @@ namespace BTiPay\Service;
 
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Entity\BTIPayRefund;
+use BTiPay\Helper\OrderLock;
 use BTransilvania\Api\Model\IPayStatuses;
 
 if (!defined('_PS_VERSION_')) {
@@ -56,8 +57,7 @@ class CancelService extends CaptureService
             if ($order && !$order->hasInvoice()) {
                 $canceledStatusId = $this->getOrderStatusForEntireAmount();
                 if ($order->current_state != $canceledStatusId) {
-                    $order->setCurrentState($canceledStatusId);
-                    $order->update();
+                    OrderLock::changeState($order, $canceledStatusId);
 
                     $msg = new \Message();
                     $msg->message = 'Cancel Order programmatically.';

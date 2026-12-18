@@ -43,8 +43,11 @@ class Db
         return $value;
     }
 
-    public function getValue($sql, $cache)
+    public function getValue($sql, $cache = true)
     {
+        if ($sql instanceof DbQuery) {
+            return 0;
+        }
         if (strpos($sql, 'GET_LOCK') !== false) {
             if (self::$timeouts > 0) {
                 --self::$timeouts;
@@ -80,6 +83,43 @@ class Db
     }
 }
 
+class Tools
+{
+    public static function getValue($name)
+    {
+        return ['orderId' => 'card', 'token' => 'token', 'secureKey' => 'test'][$name] ?? false;
+    }
+}
+
+class ModuleFrontController
+{
+    public $module;
+    public $context;
+    public $services;
+    public $template;
+    public $assigned = [];
+
+    public function get($name)
+    {
+        return $this->services->get($name);
+    }
+
+    public function setTemplate($template)
+    {
+        $this->template = $template;
+    }
+
+    public function assign($values)
+    {
+        $this->assigned = $values;
+    }
+
+    public function getModuleLink()
+    {
+        return 'retry';
+    }
+}
+
 class PrestaShopLogger
 {
     public static function addLog($message, $severity) {}
@@ -92,6 +132,12 @@ class Cache
 
 class Order
 {
+    public static $onStatusUpdate;
+    public $id_customer = 1;
+    public $id_address_delivery = 1;
+    public $id_address_invoice = 2;
+    public $id_carrier = 1;
+    public $secure_key = 'test';
     public static $state = 14;
     public static $history = [];
     public $total_paid = 100;
@@ -123,13 +169,60 @@ class Order
 
     public function setCurrentState($state)
     {
+        if (self::$onStatusUpdate) {
+            (self::$onStatusUpdate)(['id_order' => $this->id, 'newOrderStatus' => (object) ['id' => $state]]);
+        }
         self::$history[] = self::$state = $this->current_state = $state;
+    }
+
+    public static function cleanHistoryCache() {}
+
+    public function getTotalPaid()
+    {
+        return OrderPayment::$paid;
     }
 
     public function update()
     {
         return true;
     }
+}
+
+class PaymentModule
+{
+    public $services;
+
+    public function get($name)
+    {
+        return $this->services->get($name);
+    }
+}
+
+class Customer
+{
+    public $email = '';
+    public $firstname = '';
+    public $lastname = '';
+}
+
+class Address
+{
+    public $id_country = 1;
+    public $city;
+    public $postcode = '';
+    public $phone = '';
+
+    public function __construct($id)
+    {
+        $this->city = str_repeat('a', $id === 1 ? 39 : 38) . 'ș';
+    }
+}
+
+class Carrier {}
+
+class Country
+{
+    public $iso_code = 'RO';
 }
 
 class DbQuery
@@ -149,6 +242,11 @@ class DbQuery
 
 class ObjectModel
 {
+    public function save()
+    {
+        return true;
+    }
+
     public const TYPE_INT = 1, TYPE_STRING = 2, TYPE_FLOAT = 3, TYPE_HTML = 4;
 
     public function hydrate($data)
@@ -213,8 +311,22 @@ class Message
     public function add() {}
 }
 
+class OrderState
+{
+    public $id;
+    public $paid;
+    public $deleted = false;
+
+    public function __construct($id)
+    {
+        $this->id = in_array($id, [2, 17, 18, 43], true) ? $id : null;
+        $this->paid = in_array($id, [2, 43], true);
+    }
+}
+
 class OrderHistory
 {
+    public static $events = [];
     public $id_order;
 
     public function changeIdOrderState($target, $order, $reuse)
@@ -222,7 +334,25 @@ class OrderHistory
         $order->setCurrentState($target);
     }
 
-    public function addWithemail($autodate, $vars) {}
+    public function add($autodate = true)
+    {
+        self::$events[] = ['history', Db::$locked];
+
+        return true;
+    }
+
+    public function sendEmail($order, $vars = false)
+    {
+        self::$events[] = ['email', Db::$locked];
+
+        return true;
+    }
+
+    public function addWithemail($autodate, $vars)
+    {
+        $this->add($autodate);
+        $this->sendEmail(new Order($this->id_order), $vars);
+    }
 }
 
 class OrderPayment

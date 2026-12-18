@@ -102,7 +102,7 @@ class OrderBundleRequestBuilder implements BuilderInterface
         $data = [
             'deliveryType' => $this->getCarrierName(),
             'country' => $address_country->iso_code,
-            'city' => substr($address->city, 0, 40),
+            'city' => mb_strcut($address->city, 0, self::CITY_MAX_LENGTH, 'UTF-8'),
             'postalCode' => $address->postcode,
         ];
 

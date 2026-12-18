@@ -85,8 +85,15 @@ class CaptureService
         $loyId = $paymentDetails ? $paymentDetails->getLoyId() : ($loyalty->ipay_id ?? null);
 
         if ($loyId) {
+            if (!$loyalty || $loyalty->ipay_id !== $loyId) {
+                throw new \Exception('Loyalty payment no longer belongs to the order.');
+            }
             /** @var GetOrderStatusResponseModel $loyDetails */
             $loyDetails = $this->paymentDetailsService->get($loyId);
+        }
+
+        if ($this->reconcileBankAction($order->id, $paymentDetails, $loyDetails)) {
+            return;
         }
 
         $totalApproved = $this->calculateTotalApproved($paymentDetails, $loyDetails);
@@ -188,6 +195,55 @@ class CaptureService
         }
     }
 
+    /** A previous request may have completed at the bank before the local lock timed out. */
+    private function reconcileBankAction(
+        int $orderId,
+        ?GetOrderStatusResponseModel $card,
+        ?GetOrderStatusResponseModel $points
+    ): bool {
+        $status = $this->getSuccessBTStatus();
+        $updates = [];
+        $transactions = [
+            [$this->paymentRepository->getPayTransaction(), $card],
+            [$this->paymentRepository->getLoyTransaction(), $points],
+        ];
+        foreach ($transactions as [$payment, $details]) {
+            if (!$payment || !$details) {
+                continue;
+            }
+            $recorded = (float) $this->getActionAmount($payment);
+            if ($payment->status === $status && $details->isAuthorized() && $recorded > 0) {
+                $updates[] = [$payment->ipay_id, $recorded];
+                continue;
+            }
+            if ($details->getStatus() !== $status) {
+                continue;
+            }
+
+            $total = $this->action === 'capture' ? $details->getTotalDepositedAmount() : $payment->amount;
+            if ($total <= 0) {
+                throw new \Exception('Bank status has no matching payment amount.');
+            }
+            if ($payment->status === $status && $total == $recorded) {
+                if ($details === $points && $card && $card->isAuthorized()) {
+                    continue;
+                }
+                // Only a synchronized partial capture can be followed by another deposit.
+                if ($this->action === 'capture' && $total < $payment->amount && $details->getTotalAvailableForCancel() > 0) {
+                    continue;
+                }
+            }
+            $updates[] = [$payment->ipay_id, $total];
+        }
+
+        if (!$updates) {
+            return false;
+        }
+        $this->saveActions($orderId, $updates);
+
+        return true;
+    }
+
     private function recordAction(
         int $orderId,
         array $result,
@@ -199,23 +255,32 @@ class CaptureService
             $total += $before->getTotalDepositedAmount();
         }
 
-        OrderLock::run($orderId, function (\Order $order) use ($result, $cardPending, $total) {
+        $this->saveActions($orderId, [[$result['ipay_id'], $total]], $result, $cardPending);
+    }
+
+    private function saveActions(int $orderId, array $updates, ?array $result = null, bool $cardPending = false): void
+    {
+        OrderLock::run($orderId, function (\Order $order) use ($updates, $result, $cardPending) {
             $this->paymentRepository->setPaymentsByOrderId($order->id);
             $pay = $this->paymentRepository->getPayTransaction();
-            $transaction = $result['ipay_id'] === ($pay->ipay_id ?? null) ? $pay : $this->paymentRepository->getLoyTransaction();
-            if (!$transaction || $transaction->ipay_id !== $result['ipay_id']) {
-                throw new \Exception('Payment no longer belongs to the order.');
-            }
-
             $status = $this->getSuccessBTStatus();
-            if ($result['status'] === BTIPayRefund::SUCCESS && $transaction->canTransitionTo($status)) {
-                $this->setActionAmount($transaction, max((float) $this->getActionAmount($transaction), $total));
-                $transaction->status = $status;
-            }
+            foreach ($updates as [$id, $total]) {
+                $transaction = $id === ($pay->ipay_id ?? null) ? $pay : $this->paymentRepository->getLoyTransaction();
+                if (!$transaction || $transaction->ipay_id !== $id) {
+                    throw new \Exception('Payment no longer belongs to the order.');
+                }
 
-            $this->setPaymentData($transaction, $result);
-            if (!$this->paymentRepository->save($transaction)) {
-                throw new \Exception('Failed to save payment information.');
+                if ((!$result || $result['status'] === BTIPayRefund::SUCCESS) && $transaction->canTransitionTo($status)) {
+                    $this->setActionAmount($transaction, max((float) $this->getActionAmount($transaction), $total));
+                    $transaction->status = $status;
+                }
+
+                if ($result) {
+                    $this->setPaymentData($transaction, $result);
+                }
+                if (!$this->paymentRepository->save($transaction)) {
+                    throw new \Exception('Failed to save payment information.');
+                }
             }
 
             if (!$cardPending && $this->paymentRepository->getOrderPaymentStatus() === $status) {

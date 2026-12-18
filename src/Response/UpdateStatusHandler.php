@@ -23,6 +23,7 @@ namespace BTiPay\Response;
 use BTiPay\Config\BTiPayConfig;
 use BTiPay\Entity\BTIPayPayment;
 use BTiPay\Exception\CommandException;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
 use BTransilvania\Api\Model\Response\GetOrderStatusResponseModel;
@@ -109,14 +110,11 @@ class UpdateStatusHandler implements HandlerInterface
     {
         $current = (int) $order->getCurrentState();
         $allowed = $capture ? $this->config->canApplyCapture($current) : $this->config->isAwaitingPaymentState($current);
-        if (!$allowed || $current === $stateId) {
+        if (!$stateId || !$allowed || $current === $stateId) {
             return;
         }
 
-        $history = new \OrderHistory();
-        $history->id_order = $order->id;
-        $history->changeIdOrderState($stateId, $order, true);
-        $history->addWithemail(true, [
+        OrderLock::changeState($order, $stateId, [
             'order_name' => $order->getUniqReference(),
             'message' => $message,
         ]);

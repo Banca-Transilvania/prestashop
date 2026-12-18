@@ -91,8 +91,7 @@ class OrderService
                 return;
             }
 
-            $order->setCurrentState($newOrderStatus);
-            $order->update();
+            OrderLock::changeState($order, $newOrderStatus, false, !$order->hasInvoice());
         }
     }
 
@@ -105,7 +104,7 @@ class OrderService
 
         $this->saveCapturedPayment($order, $totalCaptured);
         $captureState = $this->config->getCaptureOrderStatus($totalCaptured, $order->total_paid);
-        if ($captureState != $order->current_state && $this->config->canApplyCapture($order->current_state)) {
+        if ($captureState && $captureState != $order->current_state && $this->config->canApplyCapture($order->current_state)) {
             $this->setOrderState($order, $captureState, 'Payment captured.');
         }
     }
@@ -137,10 +136,7 @@ class OrderService
      */
     public function setOrderState($order, $stateId, $message)
     {
-        $history = new \OrderHistory();
-        $history->id_order = $order->id;
-        $history->changeIdOrderState($stateId, $order, true);
-        $history->addWithemail(true, [
+        OrderLock::changeState($order, $stateId, [
             'order_name' => $order->getUniqReference(),
             'message' => $message,
         ]);
