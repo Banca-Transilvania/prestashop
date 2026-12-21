@@ -32,6 +32,7 @@ return array(
     'BTiPay\\Factory\\PSTMapFactory' => $baseDir . '/src/Factory/PSTMapFactory.php',
     'BTiPay\\Form\\CancelProductFormExtension' => $baseDir . '/src/Form/CancelProductFormExtension.php',
     'BTiPay\\Helper\\Encrypt' => $baseDir . '/src/Helper/Encrypt.php',
+    'BTiPay\\Helper\\OrderLock' => $baseDir . '/src/Helper/OrderLock.php',
     'BTiPay\\Helper\\OrderStateInstaller' => $baseDir . '/src/Helper/OrderStateInstaller.php',
     'BTiPay\\Helper\\SubjectReader' => $baseDir . '/src/Helper/SubjectReader.php',
     'BTiPay\\Logger\\LoggerFactory' => $baseDir . '/src/Logger/LoggerFactory.php',

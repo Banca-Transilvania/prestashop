@@ -22,6 +22,7 @@ namespace BTiPay\Service;
 
 use BTiPay\Config\BTiPayConfig;
 use BTiPay\Entity\BTIPayPayment;
+use BTiPay\Helper\OrderLock;
 use BTiPay\Repository\PaymentRepository;
 use BTransilvania\Api\Model\IPayStatuses;
 use Psr\Log\LoggerInterface;
@@ -46,27 +47,40 @@ class OrderService
         $this->config = $config;
     }
 
-    public function updateOrderStatus($order)
+    public function updateOrderStatus($order, ?callable $updatePayment = null)
     {
-        if (is_scalar($order)) {
-            $order = new \Order($order);
-        }
+        $orderId = $order instanceof \Order ? (int) $order->id : (int) $order;
 
-        if (!\Validate::isLoadedObject($order)) {
-            throw new \Exception('Order not found.');
-        }
+        OrderLock::run($orderId, function (\Order $order) use ($updatePayment) {
+            if ($updatePayment) {
+                $updatePayment($order);
+            }
+            $this->applyOrderStatus($order);
+        });
+    }
 
+    private function applyOrderStatus(\Order $order)
+    {
         $this->paymentRepository->setPaymentsByOrderId($order->id);
 
-        $payStatus = $this->paymentRepository->getPayTransaction()->status ?? null;
-        $loyStatus = $this->paymentRepository->getLoyTransaction()->status ?? null;
-
-        $paymentStatus = IPayStatuses::getCombinedStatus($payStatus, $loyStatus);
+        $paymentStatus = $this->paymentRepository->getOrderPaymentStatus();
         $orderStatus = $order->current_state;
+
+        if ($paymentStatus === IPayStatuses::STATUS_DEPOSITED) {
+            $this->syncCapture($order);
+
+            return;
+        }
 
         $newOrderStatus = $this->mapStatusToOrderState($paymentStatus);
 
         if ($newOrderStatus != $orderStatus) {
+            // The return page may have already set the merchant's own approved state.
+            if ($paymentStatus === IPayStatuses::STATUS_APPROVED
+                && !$this->config->isAwaitingPaymentState($orderStatus)) {
+                return;
+            }
+
             if (!in_array($paymentStatus, BTIPayPayment::PAID_STATUSES, true)
                 && !$this->config->isAwaitingPaymentState($orderStatus)) {
                 $this->logger->warning('Order state kept: the payment is not accepted and the order no longer awaits payment.', [
@@ -77,15 +91,21 @@ class OrderService
                 return;
             }
 
-            if ($newOrderStatus == $this->mapStatusToOrderState(IPayStatuses::STATUS_DEPOSITED)) {
-                $loyCaptured = $this->paymentRepository->getLoyTransaction()->capture_amount ?? 0;
-                $paymentCaptured = $this->paymentRepository->getPayTransaction()->capture_amount ?? 0;
-                $totalAmountCaptured = $loyCaptured + $paymentCaptured;
-                $this->createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $newOrderStatus);
-            } else {
-                $order->setCurrentState($newOrderStatus);
-                $order->update();
-            }
+            OrderLock::changeState($order, $newOrderStatus, false, !$order->hasInvoice());
+        }
+    }
+
+    public function syncCapture(\Order $order): void
+    {
+        $totalCaptured = $this->paymentRepository->getCapturedAmount();
+        if ($totalCaptured <= 0) {
+            return;
+        }
+
+        $this->saveCapturedPayment($order, $totalCaptured);
+        $captureState = $this->config->getCaptureOrderStatus($totalCaptured, $order->total_paid);
+        if ($captureState && $captureState != $order->current_state && $this->config->canApplyCapture($order->current_state)) {
+            $this->setOrderState($order, $captureState, 'Payment captured.');
         }
     }
 
@@ -116,67 +136,32 @@ class OrderService
      */
     public function setOrderState($order, $stateId, $message)
     {
-        $history = new \OrderHistory();
-        $history->id_order = $order->id;
-        $history->changeIdOrderState($stateId, $order, true);
-        $history->addWithemail(true, [
+        OrderLock::changeState($order, $stateId, [
             'order_name' => $order->getUniqReference(),
             'message' => $message,
         ]);
     }
 
-    /**
-     * @param \Order $order
-     * @param float $totalAmountCaptured
-     *
-     * @return bool
-     *
-     * @throws \Exception
-     */
-    protected function createInvoiceAndMarkAsPaid($order, $totalAmountCaptured, $newOrderStatus)
+    private function saveCapturedPayment(\Order $order, float $total): void
     {
-        try {
-            if (!\Validate::isLoadedObject($order)) {
-                throw new \Exception('Order not found.');
+        $payments = \OrderPayment::getByOrderReference($order->reference);
+        if ($payments) {
+            $payment = array_shift($payments);
+            if (round($payment->amount * 100) === round($total * 100)) {
+                return;
             }
-
-            /** @var \OrderPayment $orderPayments */
-            $orderPayments = \OrderPayment::getByOrderReference($order->reference);
-            if (count($orderPayments) > 0) {
-                $orderPayment = array_shift($orderPayments);
-            } else {
-                // No OrderPayment yet (customer never returned; webhook is the
-                // sole finalizer). Create it instead of failing.
-                $orderPayment = new \OrderPayment();
-                $orderPayment->order_reference = $order->reference;
-                $orderPayment->id_currency = $order->id_currency;
-                $orderPayment->payment_method = $order->payment;
-                $orderPayment->transaction_id = $this->paymentRepository->getPayTransaction()->ipay_id ?? null;
-                $orderPayment->date_add = date('Y-m-d H:i:s');
-            }
-
-            $orderPayment->amount = $totalAmountCaptured;
-
-            if (!$orderPayment->save()) {
-                throw new \Exception('Failed to save payment information.');
-            }
-
-            $this->logger->info('Order and payment marked as paid.');
-
-            if ($order && !$order->hasInvoice()) {
-                $this->setOrderState($order, $newOrderStatus, 'Invoice generated programmatically.');
-
-                if ($order->hasInvoice()) {
-                    return true;
-                } else {
-                    throw new \Exception('Invoice creation failed.');
-                }
-            }
-        } catch (\Exception $e) {
-            $this->logger->error('Failed to mark order as paid: ' . $e->getMessage());
-            throw new \Exception('Error processing order payment status.');
+        } else {
+            $payment = new \OrderPayment();
+            $payment->order_reference = $order->reference;
+            $payment->id_currency = $order->id_currency;
+            $payment->payment_method = $order->payment;
+            $payment->transaction_id = $this->paymentRepository->getPayTransaction()->ipay_id ?? null;
+            $payment->date_add = date('Y-m-d H:i:s');
         }
 
-        return false;
+        $payment->amount = $total;
+        if (!$payment->save()) {
+            throw new \Exception('Failed to save payment information.');
+        }
     }
 }

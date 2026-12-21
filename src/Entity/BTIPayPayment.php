@@ -20,6 +20,8 @@
 
 namespace BTiPay\Entity;
 
+use BTransilvania\Api\Model\IPayStatuses;
+
 if (!defined('_PS_VERSION_')) {
     exit;
 }
@@ -62,4 +64,28 @@ class BTIPayPayment extends \ObjectModel
             'data' => ['type' => self::TYPE_HTML, 'validate' => 'isCleanHtml'],
         ],
     ];
+
+    public function canTransitionTo(string $status, ?float $captured = null): bool
+    {
+        if ($captured !== null && round($captured * 100) < round((float) $this->capture_amount * 100)) {
+            return false;
+        }
+        if ($this->status === $status) {
+            return true;
+        }
+
+        switch ($this->status) {
+            case IPayStatuses::STATUS_APPROVED:
+                return in_array($status, self::PAID_STATUSES, true);
+            case IPayStatuses::STATUS_DEPOSITED:
+                return in_array($status, [IPayStatuses::STATUS_PARTIALLY_REFUNDED, IPayStatuses::STATUS_REFUNDED], true);
+            case IPayStatuses::STATUS_PARTIALLY_REFUNDED:
+                return $status === IPayStatuses::STATUS_REFUNDED;
+            case IPayStatuses::STATUS_REVERSED:
+            case IPayStatuses::STATUS_REFUNDED:
+                return false;
+            default:
+                return true;
+        }
+    }
 }
